@@ -1,1 +1,4 @@
-
+<resources>
+    <string name="app_name">SIS Assistant Pro</string>
+    <string name="service_desc">SIS app ki screen parhne aur Monthly Test ke marks khud bharne ke liye</string>
+</resources>
