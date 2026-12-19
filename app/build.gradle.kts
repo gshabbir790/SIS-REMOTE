@@ -12,8 +12,8 @@ android {
         applicationId = "com.gshabbir.sisassistant"
         minSdk = 29
         targetSdk = 34
-        versionCode = 1
-        versionName = "0.1"
+        versionCode = 2
+        versionName = "0.2"
     }
 
     signingConfigs {
@@ -28,6 +28,30 @@ android {
     buildTypes {
         getByName("debug") {
             signingConfig = signingConfigs.getByName("fixed")
+
+            isMinifyEnabled = true
+            isShrinkResources = true
+
+            proguardFiles(
+                getDefaultProguardFile(
+                    "proguard-android-optimize.txt"
+                ),
+                "proguard-rules.pro"
+            )
+        }
+
+        getByName("release") {
+            signingConfig = signingConfigs.getByName("fixed")
+
+            isMinifyEnabled = true
+            isShrinkResources = true
+
+            proguardFiles(
+                getDefaultProguardFile(
+                    "proguard-android-optimize.txt"
+                ),
+                "proguard-rules.pro"
+            )
         }
     }
 
@@ -42,7 +66,10 @@ android {
 }
 
 dependencies {
-    implementation(platform("com.google.firebase:firebase-bom:33.16.0"))
+    implementation(
+        platform("com.google.firebase:firebase-bom:33.16.0")
+    )
+
     implementation("com.google.firebase:firebase-auth")
     implementation("com.google.firebase:firebase-firestore")
 }
