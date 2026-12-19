@@ -38,15 +38,26 @@ jobs:
           fi
           printf '%s' "$GOOGLE_SERVICES_JSON" > app/google-services.json
 
-      - name: Build optimized APK
-        run: gradle assembleDebug --no-daemon
+      - name: Decode release keystore if configured
+        env:
+          SIS_KEYSTORE_BASE64: ${{ secrets.SIS_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$SIS_KEYSTORE_BASE64" ]; then
+            echo "$SIS_KEYSTORE_BASE64" | base64 -d > /tmp/sishelper.jks
+          fi
 
-      - name: Check APK size
-        run: ls -lh app/build/outputs/apk/debug/*.apk
+      - name: Build Debug & Release APK
+        env:
+          SIS_KEYSTORE_PATH: /tmp/sishelper.jks
+          SIS_KEYSTORE_PASSWORD: ${{ secrets.SIS_KEYSTORE_PASSWORD }}
+          SIS_KEY_ALIAS: ${{ secrets.SIS_KEY_ALIAS }}
+          SIS_KEY_PASSWORD: ${{ secrets.SIS_KEY_PASSWORD }}
+        run: |
+          gradle assembleDebug assembleRelease --no-daemon
 
-      - name: Upload optimized APK
+      - name: Upload APK artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: SIS-Assistant-Optimized
-          path: app/build/outputs/apk/debug/*.apk
+          name: SIS-Assistant-APK
+          path: app/build/outputs/apk/*/*.apk
           if-no-files-found: error
