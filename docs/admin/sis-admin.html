@@ -1,52 +1,312 @@
-<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>SIS Assistant – Central Admin</title>
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<title>SIS Assistant – Admin</title>
 <style>
-:root{font-family:system-ui;color:#172033;background:#f3f6fb}*{box-sizing:border-box}body{margin:0}header{background:#14264b;color:white;padding:18px 22px;display:flex;justify-content:space-between;align-items:center}main{max-width:1100px;margin:22px auto;padding:0 14px}.card{background:white;border-radius:14px;padding:16px;margin:12px 0;box-shadow:0 3px 14px #10204010}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px}.stat b{display:block;font-size:28px}.muted{color:#68758a;font-size:13px}input,select,button{font:inherit;padding:10px;border:1px solid #ccd4e1;border-radius:8px}button{background:#183b76;color:white;border:0;cursor:pointer}button:disabled{opacity:.5;cursor:not-allowed}.danger{background:#b42318}.ok{background:#16834a}.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}input{min-width:180px;flex:1}table{border-collapse:collapse;width:100%;font-size:14px}td,th{text-align:left;padding:10px;border-bottom:1px solid #e9edf3}.scroll{overflow:auto}.hide{display:none}.tag{border-radius:20px;padding:3px 9px;background:#e8eef8}#login{max-width:390px;margin:12vh auto}#notice,#error{color:#a12619;white-space:pre-wrap}label input{min-width:0;flex:0}
-</style></head><body>
-<div id="login" class="card"><h2>SIS Assistant Admin</h2><p class="muted">Sign in with your Firebase administrator account.</p><input id="email" type="email" placeholder="Admin email"><p><input id="password" type="password" placeholder="Password"></p><button id="loginBtn">Sign in</button><p id="error"></p></div>
-<div id="app" class="hide"><header><b>SIS Assistant · Central Control</b><button id="logout">Sign out</button></header><main>
-<div class="grid"><div class="card stat"><b id="schools">0</b><span>Schools</span></div><div class="card stat"><b id="devices">0</b><span>Devices</span></div><div class="card stat"><b id="pending">0</b><span>Pending approval</span></div><div class="card stat"><b id="active">0</b><span>Active devices</span></div></div>
-<p id="notice" role="status"></p>
-<div class="card"><h3>Register school</h3><div class="row"><input id="schoolName" placeholder="School name"><input id="schoolCode" placeholder="School code / EMIS"><button id="addSchool">Add school</button></div><p class="muted">Create a school record first, then assign pending tablets to it.</p><h3>Registered schools</h3><p class="muted">Unassign all devices before deleting a school. Deletion cannot be undone.</p><div class="scroll"><table><thead><tr><th>School</th><th>Code / EMIS</th><th>Devices</th><th>Action</th></tr></thead><tbody id="schoolRows"></tbody></table></div></div>
-<div class="card"><h3>Device management</h3><div class="row"><input id="search" placeholder="Search device ID, model, school"><button id="refresh">Refresh</button></div><div class="scroll"><table><thead><tr><th>Device</th><th>Model</th><th>School</th><th>Status</th><th>Last seen</th><th>Actions</th></tr></thead><tbody id="deviceRows"></tbody></table></div></div>
-<div class="card"><h3>Upload jobs · monitoring</h3><p class="muted">This panel displays job records written by an enabled SIS Assistant client. Job dispatch requires the companion client-side job receiver and SIS workflow integration; it is not activated by this dashboard alone.</p><div class="scroll"><table><thead><tr><th>Job</th><th>School</th><th>Device</th><th>Status</th><th>Progress</th><th>Updated</th></tr></thead><tbody id="jobRows"></tbody></table></div></div>
-<div class="card"><h3>Licensing switch</h3><p class="muted">Enable only after Firestore rules are published and devices can register.</p><label><input id="licenseRequired" type="checkbox"> Require device approval</label> <button id="saveConfig">Save setting</button><span id="configMsg"></span></div>
-</main></div>
+  :root{--b:#1d4ed8;--n:#16213e;--bg:#f2f4f8}
+  *{box-sizing:border-box}
+  body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,Arial,sans-serif;background:var(--bg);color:#1b1f2a}
+  header{background:var(--n);color:#fff;padding:10px 14px;display:flex;align-items:center;gap:10px;position:sticky;top:0;z-index:20}
+  header h1{font-size:17px;margin:0;flex:1}
+  header button,header a{background:transparent;border:1px solid #fff5;color:#fff;border-radius:8px;padding:5px 10px;text-decoration:none;font-size:13px}
+  nav{display:flex;background:#fff;border-bottom:2px solid var(--b);position:sticky;top:46px;z-index:19}
+  nav button{flex:1;border:0;background:#fff;padding:12px 8px;font-size:14px;font-weight:600;color:#555}
+  nav button.on{color:var(--b);border-bottom:3px solid var(--b)}
+  main{padding:12px;max-width:1100px;margin:0 auto}
+  .card{background:#fff;border-radius:12px;padding:12px;margin-bottom:12px;box-shadow:0 1px 4px #0001}
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:10px;margin-bottom:12px}
+  .stat{background:#fff;border-radius:12px;padding:10px;text-align:center;box-shadow:0 1px 4px #0001}
+  .stat b{display:block;font-size:24px;color:var(--n)}
+  .stat span{font-size:12px;color:#666}
+  table{width:100%;border-collapse:collapse;font-size:13px}
+  th,td{padding:7px 5px;border-bottom:1px solid #eee;text-align:left;vertical-align:top}
+  th{color:#666;font-weight:600}
+  .scroll{overflow-x:auto}
+  input,select,textarea,button{font:inherit}
+  input,select{border:1px solid #cfd3dc;border-radius:8px;padding:6px;width:100%}
+  input[type=checkbox]{width:auto}
+  .btn{background:var(--n);color:#fff;border:0;border-radius:8px;padding:7px 12px;font-weight:600;cursor:pointer}
+  .btn.g{background:#2e7d32}.btn.r{background:#c62828}.btn.b{background:var(--b)}.btn.s{padding:4px 8px;font-size:12px;background:#e8ecf6;color:#16213e}
+  .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+  #login{max-width:360px;margin:12vh auto;padding:20px}
+  .hide{display:none!important}
+  label{font-size:12px;color:#555;display:block;margin:8px 0 2px}
+  .ok{color:#2e7d32}.bad{color:#c62828}
+  .chip{display:inline-block;padding:2px 9px;border-radius:10px;font-size:11px;font-weight:700;white-space:nowrap}
+  .chip.active{background:#d7f5df;color:#1b7a37}.chip.pending{background:#fff1c9;color:#8a6100}
+  .chip.blocked{background:#fde0e0;color:#b3261e}.chip.expired{background:#eee;color:#555}
+  .warn{background:#fff1c9;border:1px solid #f0cf6b;color:#6b4e00;padding:10px;border-radius:10px;margin-bottom:12px;font-size:13px}
+  small.mut{color:#666}
+  .qs{display:flex;gap:4px;flex-wrap:wrap;margin-top:4px}
+</style>
+</head>
+<body>
+
+<div id="login" class="card">
+  <h2>SIS Assistant – Admin</h2>
+  <label>Email</label><input id="em" type="email" autocomplete="username">
+  <label>Password</label><input id="pw" type="password" autocomplete="current-password">
+  <p><button class="btn b" id="loginBtn" style="width:100%">Login</button></p>
+  <p id="lerr" class="bad"></p>
+</div>
+
+<div id="app" class="hide">
+  <header><h1>SIS Assistant – Admin</h1><a href="index.html">GPS Camera admin</a><button id="out">Logout</button></header>
+  <nav>
+    <button data-t="dev" class="on">Devices <span id="pBadge"></span></button>
+    <button data-t="cfg">Settings</button>
+    <button data-t="help">Help</button>
+  </nav>
+  <main>
+    <section id="t-dev">
+      <div id="licWarn" class="warn hide"><b>Licensing is OFF.</b> Every tablet works without approval right now. Open <i>Settings</i> and tick “License required” when you are ready (approve your own tablets first).</div>
+      <div class="grid" id="stats"></div>
+
+      <div class="card">
+        <b>Approve a device by ID</b>
+        <div class="row" style="margin-top:6px">
+          <input id="newId" placeholder="Device ID" style="flex:2;min-width:150px">
+          <input id="newLabel" placeholder="School / label" style="flex:2;min-width:130px">
+          <input id="newExp" type="date" style="flex:1;min-width:130px">
+          <button class="btn g" id="addDev">Activate</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="row">
+          <select id="flt" style="max-width:150px">
+            <option value="all">All</option><option value="pending">Pending</option><option value="active">Active</option>
+            <option value="blocked">Blocked</option><option value="expired">Expired</option>
+          </select>
+          <input id="devSearch" placeholder="Search ID / model / school" style="flex:1;min-width:150px">
+          <button class="btn s" id="csvBtn">Export CSV</button>
+        </div>
+        <div class="row" style="margin-top:8px">
+          <label style="display:flex;gap:6px;align-items:center;margin:0"><input type="checkbox" id="selAll"> Select shown</label>
+          <input id="bulkExp" type="date" style="max-width:150px" title="Expiry for bulk Activate (optional)">
+          <button class="btn g" id="bulkOn">Activate selected</button>
+          <button class="btn r" id="bulkOff">Block selected</button>
+          <small class="mut" id="selCount"></small>
+        </div>
+        <div class="scroll" id="devs" style="margin-top:8px"></div>
+      </div>
+    </section>
+
+    <section id="t-cfg" class="hide">
+      <div class="card">
+        <b>Licensing</b>
+        <p style="font-size:13px;color:#555">When “License required” is ticked, only tablets that you <b>Activate</b> can run uploads. New tablets appear in the Devices tab as <i>Pending</i> with their Device ID.</p>
+        <label style="display:flex;gap:8px;align-items:center;color:#1b1f2a;font-size:14px"><input type="checkbox" id="c_req"> License required (only activated devices)</label>
+        <p><button class="btn b" id="cfgSave">Save settings</button> <span id="cfgMsg"></span></p>
+      </div>
+    </section>
+
+    <section id="t-help" class="hide">
+      <div class="card" style="font-size:14px;line-height:1.5">
+        <b>How it works</b>
+        <ol>
+          <li>A new tablet opens SIS Assistant and registers itself here as <span class="chip pending">Pending</span>, showing its <b>Device ID</b> on screen.</li>
+          <li>Tick it and press <b>Activate</b> (optionally set an expiry date). The tablet unlocks when the user taps “Check again”.</li>
+          <li><b>Block</b> locks it again (it stops at its next licence check). Past the expiry date the tablet shows “License expired”.</li>
+          <li>Use <i>School / label</i> and <i>Note</i> to remember who each tablet belongs to (only you see these).</li>
+        </ol>
+        <b>Statuses</b><br>
+        <span class="chip pending">Pending</span> waiting for you · <span class="chip active">Active</span> allowed ·
+        <span class="chip blocked">Blocked</span> locked by you · <span class="chip expired">Expired</span> allowed but past expiry date.
+        <p style="color:#666;font-size:12px;margin-top:10px">“Last seen” is updated when the app is opened or checks its licence. This panel never receives any student names, Form-B numbers or marks.</p>
+      </div>
+    </section>
+  </main>
+</div>
+
 <script type="module">
-import{initializeApp}from'https://www.gstatic.com/firebasejs/13.2.0/firebase-app.js';
-import{getAuth,signInWithEmailAndPassword,onAuthStateChanged,signOut}from'https://www.gstatic.com/firebasejs/13.2.0/firebase-auth.js';
-import{getFirestore,collection,getDocs,doc,setDoc,updateDoc,deleteDoc,serverTimestamp,query,orderBy,limit}from'https://www.gstatic.com/firebasejs/13.2.0/firebase-firestore.js';
-const app=initializeApp({apiKey:"AIzaSyALtNdUPsCIQ5jK84C0JLp_r0hJHgLMVMQ",authDomain:"gps-camera-9af65.firebaseapp.com",projectId:"gps-camera-9af65",storageBucket:"gps-camera-9af65.firebasestorage.app",messagingSenderId:"165291844049",appId:"1:165291844049:web:4570ca140e194929ec00f0"});
-const auth=getAuth(app),db=getFirestore(app),$=id=>document.getElementById(id),esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-let schools=[],devices=[];
-const notice=s=>{$('notice').textContent=s};
-async function run(fn){try{notice('');await fn()}catch(e){notice('Error: '+e.message);alert(e.message)}}
-$('loginBtn').onclick=async()=>{try{await signInWithEmailAndPassword(auth,$('email').value.trim(),$('password').value);$('error').textContent=''}catch(e){$('error').textContent=e.message}};
-$('logout').onclick=()=>signOut(auth);
-onAuthStateChanged(auth,u=>{$('login').classList.toggle('hide',!!u);$('app').classList.toggle('hide',!u);if(u)run(load)});
-async function load(){
- const [ss,ds,js,cfg]=await Promise.all([getDocs(collection(db,'sis_schools')),getDocs(collection(db,'sis_devices')),getDocs(query(collection(db,'sis_runs'),orderBy('updatedAt','desc'),limit(100))),getDocs(collection(db,'sis_config'))]);
- schools=ss.docs.map(d=>({...d.data(),id:d.id}));devices=ds.docs.map(d=>({...d.data(),id:d.id}));
- $('schools').textContent=schools.length;$('devices').textContent=devices.length;
- $('pending').textContent=devices.filter(d=>d.status==='pending'||!d.allowed).length;$('active').textContent=devices.filter(d=>d.status==='active'&&d.allowed).length;
- const conf=cfg.docs.find(d=>d.id==='app');$('licenseRequired').checked=conf?.data().licenseRequired===true;
- render();$('jobRows').innerHTML=js.docs.map(d=>{let x=d.data();return `<tr><td>${esc(d.id)}</td><td>${esc(x.schoolName||x.schoolId)}</td><td>${esc(x.deviceId)}</td><td>${esc(x.status)}</td><td>${esc(x.progress??'-')}</td><td>${esc(x.updatedAt?.toDate?.().toLocaleString()||'-')}</td></tr>`}).join('')||'<tr><td colspan="6">No upload jobs recorded yet.</td></tr>';
+import { initializeApp } from "https://www.gstatic.com/firebasejs/13.2.0/firebase-app.js";
+import { getAuth, signInWithEmailAndPassword, onAuthStateChanged, signOut } from "https://www.gstatic.com/firebasejs/13.2.0/firebase-auth.js";
+import { getFirestore, collection, doc, onSnapshot, setDoc, deleteDoc, serverTimestamp, writeBatch, Timestamp, deleteField } from "https://www.gstatic.com/firebasejs/13.2.0/firebase-firestore.js";
+
+const firebaseConfig = {
+  apiKey: "AIzaSyALtNdUPsCIQ5jK84C0JLp_r0hJHgLMVMQ",
+  authDomain: "gps-camera-9af65.firebaseapp.com",
+  projectId: "gps-camera-9af65",
+  storageBucket: "gps-camera-9af65.firebasestorage.app",
+  messagingSenderId: "165291844049",
+  appId: "1:165291844049:web:4570ca140e194929ec00f0"
+};
+
+const app = initializeApp(firebaseConfig);
+const auth = getAuth(app);
+const db = getFirestore(app);
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const dt = (t) => { try { return t && t.toDate ? t.toDate() : null; } catch { return null; } };
+const fmt = (d) => d ? d.toLocaleString([], { dateStyle: "medium", timeStyle: "short" }) : "-";
+const ago = (d) => { if (!d) return "never"; const m = (Date.now() - d.getTime()) / 60000; if (m < 1) return "just now"; if (m < 60) return Math.round(m) + " min ago"; if (m < 1440) return Math.round(m / 60) + " h ago"; return Math.round(m / 1440) + " d ago"; };
+const ymd = (d) => { const z = (n) => String(n).padStart(2, "0"); return d.getFullYear() + "-" + z(d.getMonth() + 1) + "-" + z(d.getDate()); };
+const endOfDay = (s) => new Date(s + "T23:59:59");   // local time (device clock of the admin)
+
+// ---------- login ----------
+$("loginBtn").onclick = async () => {
+  $("lerr").textContent = "";
+  try { await signInWithEmailAndPassword(auth, $("em").value.trim(), $("pw").value); }
+  catch (e) { $("lerr").textContent = e.code || e.message; }
+};
+$("out").onclick = () => signOut(auth);
+let started = false;
+onAuthStateChanged(auth, (u) => {
+  $("login").classList.toggle("hide", !!u);
+  $("app").classList.toggle("hide", !u);
+  if (u && !started) { started = true; watchDevices(); watchConfig(); }
+});
+
+// ---------- tabs ----------
+document.querySelectorAll("nav button").forEach((b) => b.onclick = () => {
+  document.querySelectorAll("nav button").forEach((x) => x.classList.toggle("on", x === b));
+  ["dev", "cfg", "help"].forEach((t) => $("t-" + t).classList.toggle("hide", t !== b.dataset.t));
+});
+
+// ---------- devices ----------
+let devices = [];
+const selected = new Set();
+let dirty = false;
+
+function statusOf(d) {
+  const ex = dt(d.expiry);
+  if (d.allowed === true) return (ex && ex.getTime() < Date.now()) ? "expired" : "active";
+  return d.status === "blocked" ? "blocked" : "pending";
 }
-function render(){
- $('schoolRows').innerHTML=schools.map(s=>`<tr><td>${esc(s.name)}</td><td>${esc(s.code||s.id)}</td><td>${devices.filter(d=>d.schoolId===s.id).length}</td><td><button class="danger" data-delete="${esc(s.id)}">Delete</button></td></tr>`).join('')||'<tr><td colspan="4">No schools registered.</td></tr>';
- document.querySelectorAll('[data-delete]').forEach(b=>b.onclick=()=>run(async()=>{
-  const id=b.dataset.delete,s=schools.find(x=>x.id===id);if(!s)return;
-  const linked=await getDocs(query(collection(db,'sis_devices')));
-  if(linked.docs.some(d=>d.data().schoolId===id)){alert('This school has assigned devices. Unassign them first.');return}
-  if(!confirm('Permanently delete school: '+s.name+'?'))return;
-  await deleteDoc(doc(db,'sis_schools',id));await load();notice('School deleted.');
- }));
- let q=$('search').value.toLowerCase();$('deviceRows').innerHTML=devices.filter(d=>(d.id+' '+d.model+' '+d.schoolId).toLowerCase().includes(q)).map(d=>`<tr><td><code>${esc(d.id)}</code></td><td>${esc(d.model)}</td><td><select data-school="${esc(d.id)}"><option value="">Unassigned</option>${schools.map(s=>`<option value="${esc(s.id)}" ${s.id===d.schoolId?'selected':''}>${esc(s.name)}</option>`).join('')}</select></td><td><span class="tag">${esc(d.status||'pending')}</span></td><td>${esc(d.lastSeen?.toDate?.().toLocaleString()||'-')}</td><td><div class="row"><button class="ok" data-approve="${esc(d.id)}">Approve</button><button class="danger" data-lock="${esc(d.id)}">Lock</button></div></td></tr>`).join('')||'<tr><td colspan="6">No devices found.</td></tr>';
- document.querySelectorAll('[data-approve]').forEach(b=>b.onclick=()=>run(async()=>{await updateDoc(doc(db,'sis_devices',b.dataset.approve),{allowed:true,status:'active',updatedAt:serverTimestamp()});await load()}));
- document.querySelectorAll('[data-lock]').forEach(b=>b.onclick=()=>run(async()=>{await updateDoc(doc(db,'sis_devices',b.dataset.lock),{allowed:false,status:'locked',updatedAt:serverTimestamp()});await load()}));
- document.querySelectorAll('[data-school]').forEach(s=>s.onchange=()=>run(async()=>{await updateDoc(doc(db,'sis_devices',s.dataset.school),{schoolId:s.value,updatedAt:serverTimestamp()});await load()}));
+const LABEL = { active: "Active", pending: "Pending", blocked: "Blocked", expired: "Expired" };
+
+function watchDevices() {
+  onSnapshot(collection(db, "sis_devices"), (snap) => {
+    devices = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+    if (editing()) { dirty = true; renderStats(); return; }   // do not wipe what you are typing
+    render();
+  }, (e) => { $("devs").innerHTML = '<p class="bad">Cannot read devices: ' + esc(e.code || e.message) + '</p>'; });
 }
-$('search').oninput=render;$('refresh').onclick=()=>run(load);
-$('addSchool').onclick=()=>run(async()=>{let name=$('schoolName').value.trim(),code=$('schoolCode').value.trim();if(!name||!code||code.includes('/'))return alert('Enter school name and valid code');if(schools.some(s=>s.id===code))return alert('School code already exists');await setDoc(doc(db,'sis_schools',code),{name,code,createdAt:serverTimestamp(),active:true});$('schoolName').value='';$('schoolCode').value='';await load()});
-$('saveConfig').onclick=()=>run(async()=>{await setDoc(doc(db,'sis_config','app'),{licenseRequired:$('licenseRequired').checked,updatedAt:serverTimestamp()},{merge:true});$('configMsg').textContent=' Saved';});
-</script></body></html>
+function editing() { const a = document.activeElement; return a && $("devs").contains(a) && (a.tagName === "INPUT"); }
+$("devs").addEventListener("focusout", () => setTimeout(() => { if (dirty && !editing()) { dirty = false; render(); } }, 150));
+
+function renderStats() {
+  const c = { all: devices.length, pending: 0, active: 0, blocked: 0, expired: 0, online: 0 };
+  devices.forEach((d) => { c[statusOf(d)]++; const t = dt(d.lastSeen); if (t && Date.now() - t.getTime() < 600000) c.online++; });
+  $("stats").innerHTML = [["Total", c.all], ["Pending", c.pending], ["Active", c.active], ["Blocked", c.blocked], ["Expired", c.expired], ["Seen ≤10 min", c.online]]
+    .map(([k, v]) => `<div class="stat"><b>${v}</b><span>${k}</span></div>`).join("");
+  $("pBadge").innerHTML = c.pending ? `<span class="chip pending">${c.pending}</span>` : "";
+}
+
+function shown() {
+  const q = $("devSearch").value.toLowerCase().trim();
+  const f = $("flt").value;
+  return devices.filter((d) => (f === "all" || statusOf(d) === f)
+      && (!q || (d.id + " " + (d.model || "") + " " + (d.adminLabel || "") + " " + (d.adminNote || "")).toLowerCase().includes(q)))
+    .sort((a, b) => {
+      const pa = statusOf(a) === "pending" ? 0 : 1, pb = statusOf(b) === "pending" ? 0 : 1;
+      if (pa !== pb) return pa - pb;                                   // pending first
+      return (dt(b.lastSeen)?.getTime() || 0) - (dt(a.lastSeen)?.getTime() || 0);
+    });
+}
+
+function render() {
+  renderStats();
+  const list = shown();
+  $("devs").innerHTML = '<table><tr><th></th><th>Device</th><th>Status</th><th>Expiry</th><th>School / label &amp; note</th><th></th></tr>' + list.map((d) => {
+    const st = statusOf(d); const ex = dt(d.expiry); const exv = ex ? ymd(ex) : "";
+    const id = esc(d.id);
+    return `<tr data-row="${id}">
+      <td><input type="checkbox" data-sel="${id}" ${selected.has(d.id) ? "checked" : ""}></td>
+      <td><b>${esc(d.adminLabel || d.model || d.id)}</b><br><small class="mut">${esc(d.model || "")} · Android ${esc(d.android || "?")} · v${esc(d.appVersion || "?")}</small><br>
+        <small class="mut">ID: ${id}</small><br><small class="mut">Seen ${ago(dt(d.lastSeen))}${d.sessions ? " · " + d.sessions + " opens" : ""}</small></td>
+      <td><span class="chip ${st}">${LABEL[st]}</span></td>
+      <td><input type="date" data-e="${id}" value="${exv}" style="width:140px">
+        <div class="qs"><button class="btn s" data-q="30" data-id="${id}">+30d</button><button class="btn s" data-q="90" data-id="${id}">+90d</button><button class="btn s" data-q="365" data-id="${id}">+1y</button><button class="btn s" data-q="0" data-id="${id}">No expiry</button></div></td>
+      <td><input data-l="${id}" placeholder="School / label" value="${esc(d.adminLabel || "")}" maxlength="60"><input data-n="${id}" placeholder="Note" value="${esc(d.adminNote || "")}" maxlength="120" style="margin-top:4px"></td>
+      <td style="white-space:nowrap"><button class="btn g" data-on="${id}">Activate</button> <button class="btn r" data-off="${id}">Block</button><br>
+        <button class="btn s" data-save="${id}" style="margin-top:4px">Save details</button> <button class="btn s" data-del="${id}" style="margin-top:4px">Delete</button></td></tr>`;
+  }).join("") + "</table>" + (list.length ? "" : '<p class="mut">No devices match.</p>');
+  $("selCount").textContent = selected.size ? selected.size + " selected" : "";
+
+  const q = (sel) => document.querySelectorAll(sel);
+  const rowVals = (id) => {
+    const e = document.querySelector(`[data-e="${CSS.escape(id)}"]`).value;
+    return {
+      adminLabel: document.querySelector(`[data-l="${CSS.escape(id)}"]`).value.trim(),
+      adminNote: document.querySelector(`[data-n="${CSS.escape(id)}"]`).value.trim(),
+      expiry: e ? Timestamp.fromDate(endOfDay(e)) : deleteField()
+    };
+  };
+  const write = async (id, patch, btn, okText) => {
+    try { await setDoc(doc(db, "sis_devices", id), patch, { merge: true }); if (btn) { const t = btn.textContent; btn.textContent = okText || "Saved ✓"; setTimeout(() => btn.textContent = t, 1400); } }
+    catch (er) { alert("Failed: " + (er.code || er.message)); }
+  };
+  q("[data-sel]").forEach((c) => c.onchange = () => { c.checked ? selected.add(c.dataset.sel) : selected.delete(c.dataset.sel); $("selCount").textContent = selected.size ? selected.size + " selected" : ""; });
+  q("[data-on]").forEach((b) => b.onclick = () => write(b.dataset.on, { ...rowVals(b.dataset.on), allowed: true, status: "approved", approvedAt: serverTimestamp() }, b, "Active ✓"));
+  q("[data-off]").forEach((b) => b.onclick = () => write(b.dataset.off, { ...rowVals(b.dataset.off), allowed: false, status: "blocked", blockedAt: serverTimestamp() }, b, "Blocked ✓"));
+  q("[data-save]").forEach((b) => b.onclick = () => write(b.dataset.save, rowVals(b.dataset.save), b));
+  q("[data-q]").forEach((b) => b.onclick = () => {
+    const id = b.dataset.id, n = Number(b.dataset.q), inp = document.querySelector(`[data-e="${CSS.escape(id)}"]`);
+    if (n === 0) inp.value = ""; else { const d = new Date(); d.setDate(d.getDate() + n); inp.value = ymd(d); }
+    write(id, rowVals(id), b, "✓");
+  });
+  q("[data-del]").forEach((b) => b.onclick = async () => {
+    if (!confirm("Delete this device record? If the tablet opens the app again it will register as Pending.")) return;
+    try { await deleteDoc(doc(db, "sis_devices", b.dataset.del)); selected.delete(b.dataset.del); } catch (er) { alert("Failed: " + (er.code || er.message)); }
+  });
+}
+$("devSearch").oninput = render;
+$("flt").onchange = render;
+$("selAll").onchange = () => { shown().forEach((d) => $("selAll").checked ? selected.add(d.id) : selected.delete(d.id)); render(); };
+
+async function bulk(on) {
+  const ids = [...selected]; if (!ids.length) { alert("Select devices first."); return; }
+  if (!confirm((on ? "Activate " : "Block ") + ids.length + " device(s)?")) return;
+  const e = $("bulkExp").value;
+  try {
+    for (let i = 0; i < ids.length; i += 400) {
+      const b = writeBatch(db);
+      ids.slice(i, i + 400).forEach((id) => {
+        const p = on ? { allowed: true, status: "approved", approvedAt: serverTimestamp() } : { allowed: false, status: "blocked", blockedAt: serverTimestamp() };
+        if (on && e) p.expiry = Timestamp.fromDate(endOfDay(e));
+        b.set(doc(db, "sis_devices", id), p, { merge: true });
+      });
+      await b.commit();
+    }
+    selected.clear(); $("selAll").checked = false; render();
+  } catch (er) { alert("Failed: " + (er.code || er.message)); }
+}
+$("bulkOn").onclick = () => bulk(true);
+$("bulkOff").onclick = () => bulk(false);
+
+$("addDev").onclick = async () => {
+  const id = $("newId").value.trim(); if (!id) return;
+  const data = { allowed: true, status: "approved", approvedAt: serverTimestamp() };
+  const l = $("newLabel").value.trim(); if (l) data.adminLabel = l;
+  const e = $("newExp").value; if (e) data.expiry = Timestamp.fromDate(endOfDay(e));
+  try { await setDoc(doc(db, "sis_devices", id), data, { merge: true }); $("newId").value = ""; $("newLabel").value = ""; $("newExp").value = ""; }
+  catch (er) { alert("Failed: " + (er.code || er.message)); }
+};
+
+$("csvBtn").onclick = () => {
+  const rows = [["device_id", "label", "note", "model", "android", "app_version", "status", "expiry", "last_seen", "opens"]];
+  shown().forEach((d) => rows.push([d.id, d.adminLabel || "", d.adminNote || "", d.model || "", d.android || "", d.appVersion || "", statusOf(d), dt(d.expiry) ? ymd(dt(d.expiry)) : "", dt(d.lastSeen) ? dt(d.lastSeen).toISOString() : "", d.sessions || 0]));
+  const csv = rows.map((r) => r.map((x) => '"' + String(x).replace(/"/g, '""') + '"').join(",")).join("\n");
+  const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob(["\ufeff" + csv], { type: "text/csv" })); a.download = "sis_devices.csv"; a.click();
+};
+
+// ---------- settings (sis_config/app) ----------
+function watchConfig() {
+  onSnapshot(doc(db, "sis_config", "app"), (s) => {
+    const d = s.exists() ? s.data() : {};
+    $("c_req").checked = d.licenseRequired === true;
+    $("licWarn").classList.toggle("hide", d.licenseRequired === true);
+  });
+}
+$("cfgSave").onclick = async () => {
+  try { await setDoc(doc(db, "sis_config", "app"), { licenseRequired: $("c_req").checked }, { merge: true }); $("cfgMsg").textContent = "Saved ✓"; $("cfgMsg").className = "ok"; }
+  catch (e) { $("cfgMsg").textContent = "Failed: " + (e.code || e.message); $("cfgMsg").className = "bad"; }
+};
+</script>
+</body>
+</html>
