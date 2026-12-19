@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- result sheet -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M34,26h30a6,6 0 0 1 6,6v44a6,6 0 0 1 -6,6h-30a6,6 0 0 1 -6,-6v-44a6,6 0 0 1 6,-6z" />
+    <!-- marks rows -->
+    <path android:fillColor="#FFC3D0EA" android:pathData="M34,36h18v3.5h-18z" />
+    <path android:fillColor="#FF2F6BFF" android:pathData="M57,36h8v3.5h-8z" />
+    <path android:fillColor="#FFC3D0EA" android:pathData="M34,46h18v3.5h-18z" />
+    <path android:fillColor="#FF2F6BFF" android:pathData="M57,46h8v3.5h-8z" />
+    <path android:fillColor="#FFC3D0EA" android:pathData="M34,56h14v3.5h-14z" />
+    <path android:fillColor="#FF2F6BFF" android:pathData="M57,56h5v3.5h-5z" />
+    <!-- done badge -->
+    <path
+        android:fillColor="#FF1D4ED8"
+        android:pathData="M66,70m-15.5,0a15.5,15.5 0 1,1 31,0a15.5,15.5 0 1,1 -31,0" />
+    <path
+        android:fillColor="#FF22C55E"
+        android:pathData="M66,70m-12.5,0a12.5,12.5 0 1,1 25,0a12.5,12.5 0 1,1 -25,0" />
+    <path
+        android:pathData="M59.5,70.5l4.5,4.5l8,-9.5"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="3.6"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+</vector>
