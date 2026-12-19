@@ -1,0 +1,555 @@
+package com.gshabbir.sisassistant
+
+import android.accessibilityservice.AccessibilityService
+import android.content.Context
+import android.content.Intent
+import android.graphics.PixelFormat
+import android.graphics.Rect
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.os.Handler
+import android.os.Looper
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewConfiguration
+import android.view.ViewGroup
+import android.view.WindowManager
+import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
+import android.widget.LinearLayout
+import android.widget.TextView
+import android.widget.Toast
+import java.util.Date
+import kotlin.math.abs
+
+class HelperService : AccessibilityService() {
+    companion object { var instance: HelperService? = null }
+
+    @Volatile var lastToast: String = ""
+    @Volatile var lastToastAt: Long = 0L
+    @Volatile private var noteText: String = ""
+
+    private val h = Handler(Looper.getMainLooper())
+    private var wm: WindowManager? = null
+    private var runner: Runner? = null
+
+    // One overlay window. Its three states only show/hide views inside it (no window add/remove).
+    private var panel: DragPanel? = null
+    private var lp: WindowManager.LayoutParams? = null
+    private var fullBox: LinearLayout? = null
+    private var miniBtn: TextView? = null
+    private var panelBg: GradientDrawable? = null
+    private var statusView: TextView? = null
+    private var noteView: TextView? = null
+    private var state = 0          // 0 = full panel, 1 = small "SIS" button on the screen edge, 2 = hidden
+    private var dockLeft = false
+
+    // What the user selected on the panel
+    private var tab = 0            // 0 = none yet, 1 = Monthly Test, 2 = SBA
+    private var term = 0           // SBA only: 1 = 1st Term, 2 = 2nd Term, 3 = Final Term (0 = not chosen)
+    private var overwrite = false  // SBA only
+    private var armedKey = ""      // SBA live runs need a second tap to confirm
+    private var armedAt = 0L
+
+    private var tabMonthly: TextView? = null
+    private var tabSba: TextView? = null
+    private var termRow: LinearLayout? = null
+    private val termChips = arrayOfNulls<TextView>(3)
+    private var actionBox: LinearLayout? = null
+    private var overwriteChip: TextView? = null
+
+    private val tick = object : Runnable {
+        override fun run() { updateStatus(); h.postDelayed(this, 1000) }
+    }
+
+    override fun onServiceConnected() {
+        instance = this
+        runner = Runner(this)
+        Store.scope = ""
+        buildPanel()
+        note("Select Monthly Test or SBA")
+        h.post(tick)
+    }
+
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        if (event != null && event.eventType == AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED) {
+            val cls = event.className?.toString() ?: ""
+            if (cls.contains("Toast")) {
+                lastToast = event.text.joinToString(" ")
+                lastToastAt = System.currentTimeMillis()
+            }
+        }
+    }
+
+    override fun onInterrupt() { }
+
+    override fun onUnbind(intent: Intent?): Boolean {
+        runner?.stop()
+        h.removeCallbacks(tick)
+        panel?.let { try { wm?.removeView(it) } catch (_: Exception) { } }
+        panel = null
+        instance = null
+        return super.onUnbind(intent)
+    }
+
+    fun note(msg: String) { noteText = msg }
+
+    /** Used by the app's "Show panel" button. */
+    fun reopenPanel() { h.post { state = 0; applyState() } }
+
+    private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
+
+    // ---------------- views ----------------
+    private fun chip(label: String, color: Int, action: () -> Unit): TextView {
+        val t = TextView(this)
+        t.text = label
+        t.textSize = 10.5f
+        t.setTextColor(0xFFFFFFFF.toInt())
+        t.typeface = Typeface.DEFAULT_BOLD
+        t.gravity = Gravity.CENTER
+        t.setPadding(dp(4), dp(5), dp(4), dp(5))
+        val bg = GradientDrawable()
+        bg.setColor(color)
+        bg.cornerRadius = dp(10).toFloat()
+        t.background = bg
+        val params = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        params.rightMargin = dp(4)
+        t.layoutParams = params
+        t.setOnClickListener { action() }
+        return t
+    }
+
+    private fun setChipColor(t: TextView?, color: Int) {
+        val bg = t?.background as? GradientDrawable ?: return
+        bg.setColor(color)
+    }
+
+    /** Distribute controls evenly across the available full screen width. */
+    private fun addWeightedChip(parent: LinearLayout, child: View, weight: Float = 1f) {
+        parent.addView(
+            child,
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, weight).apply {
+                rightMargin = dp(3)
+            }
+        )
+    }
+
+    private fun buildPanel() {
+        val manager = getSystemService(WINDOW_SERVICE) as WindowManager
+        wm = manager
+
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+            PixelFormat.TRANSLUCENT
+        )
+        params.gravity = Gravity.TOP or Gravity.START
+        params.x = 0
+        params.y = dp(140)
+        lp = params
+
+        val p = DragPanel(this, { dx, dy -> moveBy(dx, dy) }, { snapIfMini() })
+        p.orientation = LinearLayout.VERTICAL
+        val bg = GradientDrawable()
+        bg.setColor(0xF01B2433.toInt())
+        bg.cornerRadius = dp(16).toFloat()
+        bg.setStroke(dp(1), 0xFF3B4A66.toInt())
+        panelBg = bg
+
+        val full = LinearLayout(this)
+        full.orientation = LinearLayout.VERTICAL
+
+        // ---- header: title/progress, minimize, close ----
+        val header = LinearLayout(this)
+        header.orientation = LinearLayout.HORIZONTAL
+        header.gravity = Gravity.CENTER_VERTICAL
+        val status = TextView(this)
+        status.setTextColor(0xFFFFFFFF.toInt())
+        status.textSize = 15f
+        status.typeface = Typeface.DEFAULT_BOLD
+        status.text = "SIS Assistant"
+        statusView = status
+        val slp = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        slp.rightMargin = dp(8)
+        header.addView(status, slp)
+        header.addView(chip("\u2013", 0xFF4A5568.toInt()) { minimize() })
+        header.addView(chip("\u2715", 0xFF8A3030.toInt()) { closeAll() })
+
+        val noteTv = TextView(this)
+        noteTv.setTextColor(0xFFB8C4D9.toInt())
+        noteTv.textSize = 12f
+        noteTv.setPadding(0, dp(2), dp(6), dp(6))
+        noteTv.visibility = View.GONE
+        noteView = noteTv
+
+        // ---- main tabs ----
+        val tabs = LinearLayout(this)
+        tabs.orientation = LinearLayout.HORIZONTAL
+        tabs.setPadding(0, dp(2), 0, dp(4))
+        val tm = chip("Monthly Test", 0xFF3B4A66.toInt()) { selectTab(1) }
+        val ts = chip("SBA", 0xFF3B4A66.toInt()) { selectTab(2) }
+        tabMonthly = tm
+        tabSba = ts
+        addWeightedChip(tabs, tm, 1.2f)
+        addWeightedChip(tabs, ts, 0.8f)
+
+        // ---- SBA term selector (only visible on the SBA tab) ----
+        val tr = LinearLayout(this)
+        tr.orientation = LinearLayout.HORIZONTAL
+        tr.setPadding(0, 0, 0, dp(4))
+        val names = arrayOf("1st Term", "2nd Term", "Final Term")
+        for (i in 0 until 3) {
+            val c = chip(names[i], 0xFF3B4A66.toInt()) { selectTerm(i + 1) }
+            termChips[i] = c
+            addWeightedChip(tr, c)
+        }
+        tr.visibility = View.GONE
+        termRow = tr
+
+        // ---- actions (visible after a tab is selected) ----
+        val actions = LinearLayout(this)
+        actions.orientation = LinearLayout.VERTICAL
+        val row1 = LinearLayout(this)
+        row1.orientation = LinearLayout.HORIZONTAL
+        addWeightedChip(row1, chip("Dry", 0xFFE58E26.toInt()) { doDry() })
+        addWeightedChip(row1, chip("\u25B6 5", 0xFF2D7DD2.toInt()) { doRun(5, false, "first 5") })
+        addWeightedChip(row1, chip("\u25B6 All", 0xFF2E9E5B.toInt()) { doRun(0, false, "all students") })
+        addWeightedChip(row1, chip("\u25A0 Stop", 0xFFD64545.toInt()) { runner?.stop(); note("Stop requested") })
+        addWeightedChip(row1, chip("Dump", 0xFF5A6B8C.toInt()) { dump(0) })
+        addWeightedChip(row1, chip("Log", 0xFF5A6B8C.toInt()) { saveFile(Store.readLog(this), "sis_log_", ".txt") })
+        val row2 = LinearLayout(this)
+        row2.orientation = LinearLayout.HORIZONTAL
+        row2.setPadding(0, dp(5), 0, 0)
+        addWeightedChip(row2, chip("\u21BB Rerun Failed", 0xFF7A4FD0.toInt()) { doRun(0, true, "failed students") }, 1.25f)
+        val reportChip = chip("Report", 0xFF0F8B8D.toInt()) {
+            saveFile(Report.build(this), "sis_report_" + scopeTag() + "_", ".csv")
+        }
+        addWeightedChip(row2, reportChip, 0.8f)
+        val ow = chip("Overwrite: OFF", 0xFF3B4A66.toInt()) {
+            if (runner?.running == true) { note("Stop the current run first") }
+            else { overwrite = !overwrite; armedKey = ""; refreshUi() }
+        }
+        overwriteChip = ow
+        ow.visibility = View.GONE
+        addWeightedChip(row2, ow, 1.1f)
+        actions.addView(row1)
+        actions.addView(row2)
+        actions.visibility = View.GONE
+        actionBox = actions
+
+        full.addView(header)
+        full.addView(noteTv)
+        full.addView(tabs)
+        full.addView(tr)
+        full.addView(actions)
+        fullBox = full
+
+        // ---- small round button on the screen edge ----
+        val size = dp(46)
+        val mini = TextView(this)
+        mini.text = "SIS"
+        mini.textSize = 12f
+        mini.typeface = Typeface.DEFAULT_BOLD
+        mini.setTextColor(0xFFFFFFFF.toInt())
+        mini.gravity = Gravity.CENTER
+        val mbg = GradientDrawable()
+        mbg.shape = GradientDrawable.OVAL
+        mbg.setColor(0xFF2563EB.toInt())
+        mbg.setStroke(dp(2), 0xFFFFFFFF.toInt())
+        mini.background = mbg
+        mini.visibility = View.GONE
+        mini.setOnClickListener { state = 0; applyState() }
+        miniBtn = mini
+
+        p.addView(full)
+        p.addView(mini, LinearLayout.LayoutParams(size, size))
+        panel = p
+        manager.addView(p, params)
+        applyState()
+        refreshUi()
+    }
+
+    // ---------------- tab / term selection ----------------
+    private fun scopeFor(): String = if (tab == 2) "sba$term" else ""
+    private fun scopeTag(): String = if (Store.scope.isEmpty()) "monthly" else Store.scope
+    private fun termName(t: Int): String = when (t) { 1 -> "1st Term"; 2 -> "2nd Term"; 3 -> "Final Term"; else -> "?" }
+
+    private fun selectTab(t: Int) {
+        if (runner?.running == true) { note("Stop the current run first"); return }
+        tab = t
+        term = 0
+        overwrite = false
+        armedKey = ""
+        Store.scope = scopeFor()
+        note(if (t == 2) "Select the term you want to upload" else "")
+        refreshUi()
+    }
+
+    private fun selectTerm(t: Int) {
+        if (runner?.running == true) { note("Stop the current run first"); return }
+        term = t
+        overwrite = false
+        armedKey = ""
+        Store.scope = scopeFor()
+        note("SBA - ${termName(t)}: only this term will be uploaded")
+        refreshUi()
+    }
+
+    private fun refreshUi() {
+        val on = 0xFF2563EB.toInt()
+        val off = 0xFF3B4A66.toInt()
+        setChipColor(tabMonthly, if (tab == 1) on else off)
+        setChipColor(tabSba, if (tab == 2) on else off)
+        termRow?.visibility = if (tab == 2) View.VISIBLE else View.GONE
+        for (i in 0 until 3) {
+            val chip = termChips[i]
+            // Once selected, hide the other terms to keep the panel compact.
+            chip?.visibility = if (term == 0 || term == i + 1) View.VISIBLE else View.GONE
+            setChipColor(chip, if (term == i + 1) 0xFFB5651D.toInt() else off)
+        }
+        actionBox?.visibility = if (tab != 0) View.VISIBLE else View.GONE
+        overwriteChip?.visibility = if (tab == 2) View.VISIBLE else View.GONE
+        overwriteChip?.text = if (overwrite) "Overwrite: ON" else "Overwrite: OFF"
+        setChipColor(overwriteChip, if (overwrite) 0xFFC0392B.toInt() else off)
+        updateStatus()
+        val p = panel
+        val m = wm
+        val params = lp
+        if (p != null && m != null && params != null && state == 0) {
+            p.post { try { m.updateViewLayout(p, params) } catch (_: Exception) { } }
+        }
+    }
+
+    private fun requireReady(): Boolean {
+        if (tab == 0) { note("Select Monthly Test or SBA first"); return false }
+        if (tab == 2 && term == 0) { note("Select a term first (1st / 2nd / Final)"); return false }
+        return true
+    }
+
+    private fun doDry() {
+        if (!requireReady()) return
+        runner?.start(true, 0, false, tab, term, overwrite)
+    }
+
+    private fun doRun(limit: Int, onlyFailed: Boolean, label: String) {
+        if (!requireReady()) return
+        if (tab == 2) {
+            // Safety: a live SBA run needs a second tap, so a wrong term cannot be uploaded by accident.
+            val key = "$label|$term|$overwrite"
+            val now = System.currentTimeMillis()
+            if (armedKey != key || now - armedAt > 6000) {
+                armedKey = key
+                armedAt = now
+                note("CONFIRM: tap the same button again within 6 s to upload SBA - ${termName(term)} ($label)")
+                return
+            }
+            armedKey = ""
+        }
+        runner?.start(false, limit, onlyFailed, tab, term, overwrite)
+    }
+
+    // ---------------- states ----------------
+    private fun applyState() {
+        val p = panel ?: return
+        val params = lp ?: return
+        val m = wm ?: return
+        val full = fullBox ?: return
+        val mini = miniBtn ?: return
+        if (state == 0) {
+            p.visibility = View.VISIBLE
+            full.visibility = View.VISIBLE
+            mini.visibility = View.GONE
+            p.background = panelBg
+            p.setPadding(dp(8), dp(8), dp(4), dp(8))
+        } else if (state == 1) {
+            p.visibility = View.VISIBLE
+            full.visibility = View.GONE
+            mini.visibility = View.VISIBLE
+            (mini.layoutParams as? LinearLayout.LayoutParams)?.gravity = Gravity.END
+            p.background = null
+            p.setPadding(0, 0, 0, 0)
+        } else {
+            p.visibility = View.GONE
+        }
+        try { m.updateViewLayout(p, params) } catch (_: Exception) { }
+        // fix the position once the new size is known
+        p.post {
+            val dm = resources.displayMetrics
+            if (state == 1) {
+                params.x = 0
+            } else if (state == 0) {
+                params.x = 0
+                params.y = params.y.coerceIn(0, maxOf(0, dm.heightPixels - p.height))
+            }
+            try { m.updateViewLayout(p, params) } catch (_: Exception) { }
+        }
+        updateStatus()
+    }
+
+    private fun minimize() {
+        val p = panel ?: return
+        val params = lp ?: return
+        val dm = resources.displayMetrics
+        dockLeft = false
+        state = 1
+        applyState()
+    }
+
+    private fun closeAll() {
+        runner?.stop()
+        state = 2
+        applyState()
+        toast("Panel hidden. Open the app and tap \"Show panel\" to bring it back")
+    }
+
+    private fun moveBy(dx: Int, dy: Int) {
+        val p = panel ?: return
+        val params = lp ?: return
+        val m = wm ?: return
+        val dm = resources.displayMetrics
+        params.x = 0
+        params.y = (params.y + dy).coerceIn(0, maxOf(0, dm.heightPixels - p.height))
+        try { m.updateViewLayout(p, params) } catch (_: Exception) { }
+    }
+
+    /** When the small button is released it sticks to the nearest screen edge. */
+    private fun snapIfMini() {
+        if (state != 1) return
+        val p = panel ?: return
+        val params = lp ?: return
+        val m = wm ?: return
+        val dm = resources.displayMetrics
+        dockLeft = false
+        (miniBtn?.layoutParams as? LinearLayout.LayoutParams)?.gravity = Gravity.END
+        params.x = 0
+        try { m.updateViewLayout(p, params) } catch (_: Exception) { }
+    }
+
+    // ---------------- status ----------------
+    private fun updateStatus() {
+        val t: String
+        if (tab == 0) {
+            t = "SIS Assistant"
+        } else if (tab == 2 && term == 0) {
+            t = "SBA  (choose a term)"
+        } else {
+            val ok = Store.okCount(this)
+            val fail = Store.failCount(this)
+            val label = if (tab == 1) "Monthly Test" else "SBA \u00B7 " + termName(term)
+            t = "$label  $ok/${Store.total(this)} OK" + (if (fail > 0) "  \u2022 $fail FAIL" else "")
+        }
+        statusView?.text = t
+        val nv = noteView ?: return
+        if (noteText.isNotEmpty()) {
+            nv.text = noteText
+            nv.visibility = View.VISIBLE
+        } else {
+            nv.visibility = View.GONE
+        }
+    }
+
+    private fun toast(msg: String) { Toast.makeText(this, msg, Toast.LENGTH_LONG).show() }
+
+    private fun saveFile(text: String, prefix: String, ext: String) {
+        val name = prefix + Exporter.stamp() + ext
+        if (Exporter.saveText(this, text, name)) toast("Saved: Downloads/SISHelper/$name") else toast("Could not save the file")
+    }
+
+    // ---------------- dump ----------------
+    private fun dump(delayMs: Long) {
+        h.postDelayed({
+            try {
+                val roots = windows.mapNotNull { it.root }.filter { it.packageName?.toString() != packageName }
+                val list = if (roots.isNotEmpty()) roots else listOfNotNull(rootInActiveWindow)
+                if (list.isEmpty()) {
+                    toast("Screen not available, please try again")
+                    return@postDelayed
+                }
+                val sb = StringBuilder()
+                sb.append("time=").append(Date().toString()).append('\n')
+                for (r in list) {
+                    sb.append("=== window pkg=").append(r.packageName).append('\n')
+                    walk(r, 0, sb)
+                }
+                saveFile(sb.toString(), "sis_dump_", ".txt")
+            } catch (e: Exception) {
+                toast("Dump error: " + e.message)
+            }
+        }, delayMs)
+    }
+
+    private fun walk(n: AccessibilityNodeInfo, depth: Int, sb: StringBuilder) {
+        if (depth > 60) return
+        val r = Rect()
+        n.getBoundsInScreen(r)
+        sb.append("  ".repeat(depth)).append(n.className)
+            .append(" id=").append(n.viewIdResourceName)
+            .append(" text='").append(n.text).append("'")
+            .append(" desc='").append(n.contentDescription).append("'")
+            .append(" hint='").append(n.hintText).append("'")
+            .append(" bounds=").append(r.flattenToString())
+            .append(" click=").append(n.isClickable)
+            .append(" edit=").append(n.isEditable)
+            .append(" enabled=").append(n.isEnabled)
+            .append('\n')
+        for (i in 0 until n.childCount) {
+            val c = n.getChild(i)
+            if (c != null) walk(c, depth + 1, sb)
+        }
+    }
+}
+
+/** Can be dragged from anywhere; the buttons inside still work as normal clicks. */
+class DragPanel(
+    ctx: Context,
+    private val onDrag: (Int, Int) -> Unit,
+    private val onRelease: (() -> Unit)? = null
+) : LinearLayout(ctx) {
+    private var downX = 0f
+    private var downY = 0f
+    private var lastX = 0f
+    private var lastY = 0f
+    private var dragging = false
+    private var moved = false
+    private val slop = ViewConfiguration.get(ctx).scaledTouchSlop
+
+    override fun onInterceptTouchEvent(e: MotionEvent): Boolean {
+        when (e.action) {
+            MotionEvent.ACTION_DOWN -> {
+                downX = e.rawX; downY = e.rawY
+                lastX = downX; lastY = downY
+                dragging = false
+                moved = false
+            }
+            MotionEvent.ACTION_MOVE -> {
+                if (!dragging && (abs(e.rawX - downX) > slop || abs(e.rawY - downY) > slop)) dragging = true
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> dragging = false
+        }
+        return dragging
+    }
+
+    override fun onTouchEvent(e: MotionEvent): Boolean {
+        when (e.action) {
+            MotionEvent.ACTION_DOWN -> {
+                downX = e.rawX; downY = e.rawY
+                lastX = downX; lastY = downY
+                moved = false
+            }
+            MotionEvent.ACTION_MOVE -> {
+                onDrag((e.rawX - lastX).toInt(), (e.rawY - lastY).toInt())
+                lastX = e.rawX; lastY = e.rawY
+                moved = true
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                if (moved) onRelease?.invoke()
+                moved = false
+                dragging = false
+            }
+        }
+        return true
+    }
+}

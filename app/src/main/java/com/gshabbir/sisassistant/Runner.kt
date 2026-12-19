@@ -1,0 +1,771 @@
+package com.gshabbir.sisassistant
+
+import android.accessibilityservice.AccessibilityService
+import android.content.Context
+import android.os.Bundle
+import android.view.accessibility.AccessibilityNodeInfo
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
+
+/** Automation: finds each student in the SIS app by Form-B and enters Monthly Test or SBA marks. */
+class Runner(private val svc: HelperService) {
+    @Volatile var stopFlag = false
+    @Volatile var running = false
+
+    // per-student bookkeeping for the report
+    private var nNew = 0
+    private var nUpd = 0
+    private var anyPrior = false
+    private val detail = StringBuilder()
+    private var curTab = 1          // 1 = Monthly Test, 2 = SBA
+    private var curTerm = 0         // SBA: 1 = 1st, 2 = 2nd, 3 = Final Term
+    private var overwrite = false   // SBA: allow changing an existing different value
+
+    private val ctx: Context get() = svc.applicationContext
+    private val pkg = "pk.gov.sed.sis"
+    private fun vid(n: String) = "$pkg:id/$n"
+
+    class Row(val name: String, val marks: AccessibilityNodeInfo?, val total: Int, val status: AccessibilityNodeInfo?)
+
+    private fun AccessibilityNodeInfo.t(): String = text?.toString()?.trim() ?: ""
+
+    // ---------- screen helpers ----------
+    private fun roots(): List<AccessibilityNodeInfo> {
+        val out = ArrayList<AccessibilityNodeInfo>()
+        for (w in svc.windows) {
+            val r = w.root ?: continue
+            if (r.packageName?.toString() == pkg) out.add(r)
+        }
+        if (out.isEmpty()) {
+            val r = svc.rootInActiveWindow
+            if (r != null && r.packageName?.toString() == pkg) out.add(r)
+        }
+        return out
+    }
+
+    private fun byId(name: String): List<AccessibilityNodeInfo> {
+        val out = ArrayList<AccessibilityNodeInfo>()
+        for (r in roots()) {
+            val l = r.findAccessibilityNodeInfosByViewId(vid(name))
+            if (l != null) out.addAll(l)
+        }
+        return out
+    }
+
+    private fun dfs(n: AccessibilityNodeInfo, out: MutableList<AccessibilityNodeInfo>) {
+        out.add(n)
+        for (i in 0 until n.childCount) {
+            val c = n.getChild(i)
+            if (c != null) dfs(c, out)
+        }
+    }
+
+    private fun all(): List<AccessibilityNodeInfo> {
+        val out = ArrayList<AccessibilityNodeInfo>()
+        for (r in roots()) dfs(r, out)
+        return out
+    }
+
+    private fun click(n: AccessibilityNodeInfo): Boolean {
+        // Try every clickable node in the ancestry. Some SIS controls expose a
+        // clickable child whose ACTION_CLICK returns false while the parent works.
+        var c: AccessibilityNodeInfo? = n
+        while (c != null) {
+            if (c.isClickable && c.isEnabled) {
+                try {
+                    if (c.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
+                } catch (_: Exception) { }
+            }
+            c = c.parent
+        }
+        return false
+    }
+
+    private fun setText(n: AccessibilityNodeInfo, s: String): Boolean {
+        n.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+        val b = Bundle()
+        b.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, s)
+        val ok = n.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, b)
+        Thread.sleep(250)
+        n.refresh()
+        return ok && n.t() == s
+    }
+
+    private fun <T : Any> waitFor(ms: Long, f: () -> T?): T? {
+        val end = System.currentTimeMillis() + ms
+        while (System.currentTimeMillis() < end) {
+            if (stopFlag) return null
+            val v = try { f() } catch (e: Exception) { null }
+            if (v != null) return v
+            Thread.sleep(100)
+        }
+        return null
+    }
+
+    private fun onSearch() = byId("btn_search").any { it.isVisibleToUser } &&
+        byId("et_form_b").any { it.isVisibleToUser }
+    private fun onUpdate() = byId("btn_monthly_test").isNotEmpty()
+    private fun onMonthly() = byId("monthly_save").isNotEmpty()
+
+    /** Exit a Dry Run form without ever touching Submit/Save. */
+    private fun closeDryRunAndReturnToSearch(): Boolean {
+        repeat(4) {
+            if (onSearch()) return true
+            svc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
+            val dialog = waitFor(1800) {
+                val button = byId("confirm_button").firstOrNull()
+                if (button != null) button else null
+            }
+            if (dialog != null) {
+                val msg = byId("content_text").firstOrNull()?.t().orEmpty()
+                val safeDiscard = msg.contains("close the form", true) ||
+                    msg.contains("without updating", true) ||
+                    msg.contains("discard", true)
+                if (!safeDiscard) {
+                    Store.log(ctx, "  DRY SAFETY STOP: unexpected dialog; not tapping any button: $msg")
+                    return false
+                }
+                click(dialog)
+                Thread.sleep(700)
+            } else {
+                Thread.sleep(500)
+            }
+        }
+        return onSearch()
+    }
+
+    // ---------- name matching ----------
+    private fun norm(s: String): String =
+        s.uppercase().replace(Regex("[^A-Z ]"), "")
+            .replace(Regex("\\b(MUHAMMAD|MOHAMMAD|MUHAMNAD|MD|M)\\b"), "M")
+            .split(" ").filter { it.isNotEmpty() }.sorted().joinToString(" ")
+
+    private fun lev(a: String, b: String): Int {
+        val dp = IntArray(b.length + 1) { it }
+        for (i in 1..a.length) {
+            var prev = dp[0]
+            dp[0] = i
+            for (j in 1..b.length) {
+                val tmp = dp[j]
+                dp[j] = minOf(dp[j] + 1, dp[j - 1] + 1, prev + (if (a[i - 1] == b[j - 1]) 0 else 1))
+                prev = tmp
+            }
+        }
+        return dp[b.length]
+    }
+
+    private fun sim(a: String, b: String): Double {
+        val x = norm(a)
+        val y = norm(b)
+        if (x.isEmpty() && y.isEmpty()) return 1.0
+        return 1.0 - lev(x, y).toDouble() / maxOf(x.length, y.length)
+    }
+
+    private fun keyFor(name: String): String? {
+        val n = name.lowercase()
+        return when {
+            n.startsWith("math") -> "Mathematics"
+            n.contains("pak") -> "PakStudies"
+            n.startsWith("phys") -> "Physics"
+            n.startsWith("chem") -> "Chemistry"
+            n.startsWith("bio") -> "Biology"
+            n.startsWith("comp") -> "ComputerScience"
+            n.startsWith("eng") -> "English"
+            n.startsWith("urdu") -> "Urdu"
+            n.startsWith("isl") -> "Islamiat"
+            n.contains("tarjum") || n.contains("quran") -> "Tarjuma"
+            else -> null
+        }
+    }
+
+    private fun wantYear(): String = Calendar.getInstance().get(Calendar.YEAR).toString()
+    private fun wantMonth(): String = SimpleDateFormat("MMMM", Locale.ENGLISH).format(Date())
+
+    // ---------- navigation ----------
+    /** Dismisses SIS's "close the form without updating?" dialog. Returns true if something was dismissed. */
+    private fun dismissDialog(): Boolean {
+        val confirm = byId("confirm_button").firstOrNull()
+        if (confirm != null) {
+            val msg = byId("content_text").firstOrNull()?.t() ?: ""
+            if (msg.contains("close the form", ignoreCase = true)) {
+                click(confirm)
+                Thread.sleep(600)
+                return true
+            }
+            Store.log(ctx, "  unknown dialog: $msg")
+            return false
+        }
+        val b = all().firstOrNull { it.viewIdResourceName == "android:id/button1" }
+        if (b != null) { click(b); Thread.sleep(400); return true }
+        return false
+    }
+
+    private fun ensureSearch(): Boolean {
+        for (attempt in 0 until 8) {
+            if (stopFlag) return false
+            if (onSearch()) return true
+            if (dismissDialog()) continue
+            val tab = all().firstOrNull {
+                it.className?.toString()?.endsWith("RadioButton") == true && it.t() == "Search Students"
+            }
+            if (tab != null) {
+                click(tab)
+                if (waitFor(2500) { if (onSearch()) true else null } != null) return true
+                val hdr = byId("rl_search_student").firstOrNull()
+                if (hdr != null) {
+                    click(hdr)
+                    if (waitFor(2000) { if (onSearch()) true else null } != null) return true
+                }
+            } else {
+                svc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
+                Thread.sleep(900)
+            }
+        }
+        return false
+    }
+
+    private fun collectNodeTexts(node: AccessibilityNodeInfo, out: MutableList<String>) {
+        val value = node.t()
+        if (value.isNotBlank()) out.add(value)
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            collectNodeTexts(child, out)
+        }
+    }
+
+    /**
+     * SIS search-result rows are not guaranteed to expose Name/Section as the
+     * second and third direct children. Some app versions wrap those fields in
+     * nested layouts. Search the complete row subtree and prefer an exact
+     * Form-B match; use name + section only as a fallback.
+     */
+    private fun findRow(expName: String, section: String, formB: String): AccessibilityNodeInfo? {
+        val rv = byId("rv_students").firstOrNull() ?: return null
+        val wantedB = formB.filter { it.isDigit() }
+        var bestRow: AccessibilityNodeInfo? = null
+        var bestScore = 0.0
+
+        for (i in 0 until rv.childCount) {
+            val row = rv.getChild(i) ?: continue
+            val texts = ArrayList<String>()
+            collectNodeTexts(row, texts)
+            if (texts.isEmpty()) continue
+
+            val rowB = texts.map { it.filter { ch -> ch.isDigit() } }
+                .firstOrNull { it.length >= 10 && it == wantedB }
+            if (wantedB.isNotEmpty() && rowB == wantedB) return row
+
+            val nameScore = if (expName.isBlank()) 0.0 else
+                texts.maxOfOrNull { sim(it, expName) } ?: 0.0
+            // SIS Search Students shows the class cell as a bare value (e.g. "1"),
+            // while imported CSV data may label it as "Class 1". Compare the
+            // class number as well as the original text so this harmless label
+            // difference does not reject an otherwise exact student-name match.
+            val wantedClassDigits = section.filter { it.isDigit() }
+            val sectionOk = section.isBlank() || texts.any { cell ->
+                val value = cell.trim()
+                value.equals(section.trim(), ignoreCase = true) ||
+                    value.contains(section.trim(), ignoreCase = true) ||
+                    (wantedClassDigits.isNotEmpty() &&
+                        value.filter { it.isDigit() } == wantedClassDigits)
+            }
+
+            // Name matching is used only when the result row does not expose
+            // Form-B. Keep a conservative threshold to avoid opening another student.
+            if (sectionOk && nameScore >= 0.78 && nameScore > bestScore) {
+                bestScore = nameScore
+                bestRow = row
+            }
+        }
+        return bestRow
+    }
+
+    // ---------- Monthly Test ----------
+    private fun readRows(): List<Row> {
+        val root = roots().firstOrNull {
+            it.findAccessibilityNodeInfosByViewId(vid("monthly_subject_name"))?.isNotEmpty() == true
+        } ?: return emptyList()
+        val nodes = ArrayList<AccessibilityNodeInfo>()
+        dfs(root, nodes)
+        val rows = ArrayList<Row>()
+        var name: String? = null
+        var marks: AccessibilityNodeInfo? = null
+        var total = 0
+        for (n in nodes) {
+            val id = n.viewIdResourceName
+            if (id == vid("monthly_subject_name")) {
+                name = n.t(); marks = null; total = 0
+            } else if (id == vid("monthly_subject_marks")) {
+                if (name != null) marks = n
+            } else if (id == vid("monthly_subject_total")) {
+                if (name != null) total = n.t().filter { it.isDigit() }.toIntOrNull() ?: 0
+            } else if (id == "android:id/text1") {
+                if (name != null && marks != null) {
+                    rows.add(Row(name, marks, total, n))
+                    name = null; marks = null
+                }
+            }
+        }
+        return rows
+    }
+
+    private fun selectStatus(r: Row, target: String): Boolean {
+        val st = r.status ?: return false
+        click(st)
+        val item = waitFor(3000) {
+            all().firstOrNull {
+                it.isClickable && it.viewIdResourceName == "android:id/text1" && it.t() == target
+            }
+        } ?: return false
+        click(item)
+        Thread.sleep(400)
+        return true
+    }
+
+    private fun process(s: Student, dry: Boolean): String {
+        val expName = s.nameSis.ifBlank { s.nameForm }
+        nNew = 0; nUpd = 0; anyPrior = false; detail.setLength(0)
+        svc.note("${s.roll} $expName\nsearch")
+        if (!ensureSearch()) return "FAIL: Search screen not found"
+        val fb = byId("et_form_b").firstOrNull() ?: return "FAIL: Form-B field not found"
+        if (!setText(fb, s.formB)) return "FAIL: could not type Form-B"
+        val sb = byId("btn_search").firstOrNull() ?: return "FAIL: Search button not found"
+        click(sb)
+        val row = waitFor(9000) { findRow(expName, s.section, s.formB) } ?: return "FAIL: Student not found in search"
+        click(row)
+
+        // Monthly Test and SBA do not necessarily expose the same profile
+        // controls. Monthly Test confirms its profile with btn_monthly_test;
+        // SBA must confirm the profile through its Result tab control.
+        val profileReady = waitFor(9000) {
+            val ready = if (curTab == 2) {
+                byId("btn_result").isNotEmpty()
+            } else {
+                onUpdate()
+            }
+            if (ready) true else null
+        }
+        if (profileReady == null) {
+            return if (curTab == 2) "FAIL: Student profile/Result tab did not open"
+                   else "FAIL: Update page did not open"
+        }
+        Thread.sleep(600)
+
+        var result: String
+        val shownName = byId("et_student_name").firstOrNull()?.t() ?: ""
+        val shownFb = (byId("et_form_b").firstOrNull()?.t() ?: "").filter { it.isDigit() }
+        result = when {
+            expName.isNotBlank() && shownName.isNotBlank() && sim(shownName, expName) < 0.8 ->
+                "FAIL: Name mismatch ($shownName)"
+            shownFb.isNotEmpty() && shownFb != s.formB.filter { it.isDigit() } ->
+                "FAIL: Form-B mismatch ($shownFb)"
+            else -> if (curTab == 2) fillSba(s, expName, curTerm, dry) else fillMonthly(s, expName, dry)
+        }
+        if (dry && curTab == 2) {
+            val safelyClosed = closeDryRunAndReturnToSearch()
+            if (!safelyClosed) return "$result | SAFETY STOP: could not confirm return to Search; remaining students halted"
+        }
+        return result
+    }
+
+    /** Enters marks in the Monthly Test tab. */
+    private fun fillMonthly(s: Student, expName: String, dry: Boolean): String {
+        svc.note("${s.roll} $expName\nmonthly test")
+        val mt = byId("btn_monthly_test").firstOrNull() ?: return "FAIL: Monthly Test tab not found"
+        click(mt)
+        if (waitFor(8000) { if (onMonthly()) true else null } == null) return "FAIL: Monthly Test did not open"
+        Thread.sleep(600)
+        val ym = waitFor(3000) {
+            val tx = all().filter { it.viewIdResourceName == "android:id/text1" }.map { it.t() }
+            if (tx.contains(wantYear()) && tx.contains(wantMonth())) tx else null
+        }
+        if (ym == null) return "FAIL: Year/Month ${wantYear()} ${wantMonth()} not found"
+
+        val count = readRows().size
+        if (count == 0) return "FAIL: No subjects found"
+        var changed = 0
+        var same = 0
+        var blanks = 0
+        for (i in 0 until count) {
+            if (stopFlag) return "STOP"
+            val r = readRows().getOrNull(i) ?: return "FAIL: Subject row $i not found"
+            val key = keyFor(r.name)
+            if (key == null) {
+                Store.log(ctx, "  unknown subject '${r.name}'")
+                blanks++
+                continue
+            }
+            val cur = r.status?.t() ?: ""
+            val prior = cur == "P" || cur == "A"
+            if (prior) anyPrior = true
+            val before = if (cur == "A") "A" else if (cur == "P") (r.marks?.t() ?: "") else "-"
+            val v = (s.marks[key] ?: "").trim()
+            if (v.isEmpty()) { blanks++; continue }
+            svc.note("${s.roll} $expName\n${r.name}: $v")
+            if (v.equals("A", ignoreCase = true)) {
+                if (cur == "A") {
+                    same++
+                    detail.append("${r.name}: A (same); ")
+                } else {
+                    if (!selectStatus(r, "A")) return "FAIL: ${r.name} could not select A"
+                    changed++
+                    if (prior) nUpd++ else nNew++
+                    detail.append("${r.name}: $before->A; ")
+                }
+            } else {
+                val num = v.toDoubleOrNull() ?: return "FAIL: ${r.name} invalid mark '$v'"
+                if (r.total > 0 && num > r.total) return "FAIL: ${r.name} $v > ${r.total}"
+                val already = (r.marks?.t() ?: "") == v && cur == "P"
+                if (!already) {
+                    if (cur != "P" && !selectStatus(r, "P")) return "FAIL: ${r.name} could not select P"
+                    val r2 = readRows().getOrNull(i) ?: return "FAIL: Subject row $i disappeared"
+                    val m = r2.marks ?: return "FAIL: ${r.name} marks field not found"
+                    if (!setText(m, v)) return "FAIL: could not type marks for ${r.name}"
+                    changed++
+                    if (prior) nUpd++ else nNew++
+                    detail.append("${r.name}: $before->$v; ")
+                } else {
+                    same++
+                    detail.append("${r.name}: $v (same); ")
+                }
+            }
+        }
+        if (changed == 0 && same == 0) return "SKIP: no marks"
+        if (changed == 0) return "SAME: already entered"
+        if (dry) return "DRY: filled (blank subjects: $blanks)"
+
+        val t0 = System.currentTimeMillis()
+        val save = byId("monthly_save").firstOrNull() ?: return "FAIL: Save button not found"
+        click(save)
+        val errRe = Regex("select|valid|invalid|error|fail|required|must|cannot|can't|not allowed", RegexOption.IGNORE_CASE)
+        val okRe = Regex("success|saved|updated", RegexOption.IGNORE_CASE)
+        var confirmed = false
+        val res = waitFor(8000) {
+            val cb = byId("confirm_button").firstOrNull()
+            if (cb != null && !confirmed) {
+                val msg = byId("content_text").firstOrNull()?.t() ?: ""
+                if (!msg.contains("close", ignoreCase = true)) {
+                    Store.log(ctx, "  save dialog: $msg")
+                    click(cb)
+                    confirmed = true
+                    Thread.sleep(600)
+                }
+            }
+            val ta = svc.lastToastAt
+            val tt = svc.lastToast
+            if (ta >= t0 && tt.isNotEmpty()) {
+                if (errRe.containsMatchIn(tt) && !okRe.containsMatchIn(tt)) "FAIL: Toast: $tt" else "OK: Toast: $tt"
+            } else if (!onMonthly()) {
+                "OK: page changed"
+            } else null
+        } ?: return "CHECK: outcome unknown after Save"
+        return if (res.startsWith("OK") && blanks > 0) "$res (blank subjects: $blanks)" else res
+    }
+
+    // ---------- SBA (Result tab: 1st / 2nd / Final Term) ----------
+    private fun onSba() = byId("rvResults").isNotEmpty()
+
+    private class SbaRow(val name: String, val field: AccessibilityNodeInfo, val total: Int)
+
+    private fun readSbaRows(etId: String, totId: String): List<SbaRow> {
+        val root = roots().firstOrNull {
+            it.findAccessibilityNodeInfosByViewId(vid("rvResults"))?.isNotEmpty() == true
+        } ?: return emptyList()
+        val nodes = ArrayList<AccessibilityNodeInfo>()
+        dfs(root, nodes)
+        val rows = ArrayList<SbaRow>()
+        var name: String? = null
+        var field: AccessibilityNodeInfo? = null
+        for (n in nodes) {
+            val id = n.viewIdResourceName
+            if (id == vid("tvSubjectName")) {
+                name = n.t(); field = null
+            } else if (id == vid(etId)) {
+                if (name != null && n.isVisibleToUser) field = n
+            } else if (id == vid(totId)) {
+                val f = field
+                if (name != null && f != null) {
+                    rows.add(SbaRow(name, f, n.t().filter { it.isDigit() }.toIntOrNull() ?: 0))
+                }
+            }
+        }
+        return rows
+    }
+
+    /**
+     * Enters ONE term only. The term column is chosen by id (etTermOneObtain / etTermTwoObtain / etTermThreeObtain),
+     * so the other terms are never touched. Nothing is saved unless every subject passed its checks.
+     */
+    private fun fillSba(s: Student, expName: String, term: Int, dry: Boolean): String {
+        val termName = when (term) { 1 -> "1st Term"; 2 -> "2nd Term"; else -> "Final Term" }
+        svc.note("${s.roll} $expName\nSBA - $termName")
+        val rt = byId("btn_result").firstOrNull() ?: return "FAIL: Result tab not found"
+        val etId = when (term) { 1 -> "etTermOneObtain"; 2 -> "etTermTwoObtain"; else -> "etTermThreeObtain" }
+        val totId = when (term) { 1 -> "tvTermOneTotal"; 2 -> "tvTermTwoTotal"; else -> "tvTermThreeTotal" }
+
+        // Do not treat the mere existence of rvResults as proof that Result is
+        // selected: SIS can keep the fragment in the accessibility tree while
+        // another profile tab is active. Tap the actual Result tab and verify
+        // that the selected term's input fields are visible to the user.
+        var resultOpened = false
+        for (attempt in 1..3) {
+            val freshTab = byId("btn_result").firstOrNull() ?: rt
+            click(freshTab)
+            val ready = waitFor(2500) {
+                val fields = byId(etId)
+                val totals = byId(totId)
+                val visibleField = fields.any { it.isVisibleToUser }
+                val visibleTotal = totals.any { it.isVisibleToUser }
+                if (onSba() && visibleField && visibleTotal) true else null
+            }
+            if (ready == true) {
+                resultOpened = true
+                break
+            }
+            Thread.sleep(350)
+        }
+        if (!resultOpened) {
+            Store.log(ctx, "  Result tab click/visibility verification failed for $termName")
+            return "FAIL: Could not activate Result tab ($termName)"
+        }
+        Thread.sleep(500)
+
+        val done = HashSet<String>()
+        var changed = 0
+        var same = 0
+        var blanks = 0
+        var scrolls = 0
+        while (true) {
+            if (stopFlag) return "STOP"
+            val rows = readSbaRows(etId, totId)
+            var progress = false
+            for (rw in rows) {
+                if (rw.name in done) continue
+                done.add(rw.name)
+                progress = true
+                val key = Subjects.find(rw.name, s.marks.keys)
+                if (key == null) {
+                    Store.log(ctx, "  no CSV column for subject '${rw.name}'")
+                    blanks++
+                    continue
+                }
+                val cur = rw.field.t()
+                if (cur.isNotEmpty()) anyPrior = true
+                val v = (s.marks[key] ?: "").trim()
+                if (v.isEmpty()) { blanks++; continue }
+                val isA = v.equals("A", ignoreCase = true)
+                if (!isA) {
+                    val num = v.toDoubleOrNull() ?: return "FAIL: ${rw.name} invalid mark '$v'"
+                    if (num < 0 || (rw.total > 0 && num > rw.total)) return "FAIL: ${rw.name} $v is outside 0-${rw.total}"
+                }
+                if (cur.equals(v, ignoreCase = true)) {
+                    same++
+                    detail.append("${rw.name}: $v (same); ")
+                    continue
+                }
+                if (cur.isNotEmpty() && !overwrite) {
+                    return "FAIL: ${rw.name} already has '$cur' in $termName (CSV has '$v'). Not overwritten - turn Overwrite ON to change it"
+                }
+                if (!rw.field.isEnabled) return "FAIL: ${rw.name} - $termName is not open yet (field disabled)"
+                svc.note("${s.roll} $expName\n${rw.name}: $v")
+                if (!setText(rw.field, if (isA) "A" else v)) return "FAIL: could not type marks for ${rw.name}"
+                changed++
+                if (cur.isNotEmpty()) nUpd++ else nNew++
+                detail.append("${rw.name}: ${if (cur.isEmpty()) "-" else cur}->$v; ")
+            }
+            if (!progress) break
+            val rv = byId("rvResults").firstOrNull() ?: break
+            if (scrolls >= 8 || !rv.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)) break
+            scrolls++
+            Thread.sleep(500)
+        }
+        if (changed == 0 && same == 0) return "SKIP: no marks"
+        if (changed == 0) return "SAME: already entered"
+        if (dry) {
+            // Caller performs the guarded Back/discard navigation for every outcome,
+            // including SAME and SKIP. This method never invokes Submit in Dry Run.
+            return "DRY: $termName entered and validated locally (blank subjects: $blanks)"
+        }
+
+        val t0 = System.currentTimeMillis()
+        val sub = byId("btnSubmit").firstOrNull() ?: return "FAIL: Submit button not found"
+        click(sub)
+        val errRe = Regex("select|valid|invalid|error|fail|required|must|cannot|can't|not allowed", RegexOption.IGNORE_CASE)
+        val okRe = Regex("success|saved|updated|submitted", RegexOption.IGNORE_CASE)
+        var confirmed = false
+        val res = waitFor(9000) {
+            val cb = byId("confirm_button").firstOrNull()
+            if (cb != null && !confirmed) {
+                val msg = byId("content_text").firstOrNull()?.t() ?: ""
+                if (!msg.contains("close", ignoreCase = true)) {
+                    Store.log(ctx, "  submit dialog: $msg")
+                    click(cb)
+                    confirmed = true
+                    Thread.sleep(600)
+                }
+            }
+            val ta = svc.lastToastAt
+            val tt = svc.lastToast
+            if (ta >= t0 && tt.isNotEmpty()) {
+                if (errRe.containsMatchIn(tt) && !okRe.containsMatchIn(tt)) "FAIL: Toast: $tt" else "OK: Toast: $tt"
+            } else if (!onSba()) {
+                "OK: page changed"
+            } else null
+        } ?: return "CHECK: outcome unknown after Submit"
+        return if (res.startsWith("OK") && blanks > 0) "$res (blank subjects: $blanks)" else res
+    }
+
+    // ---------- run control ----------
+    private fun kindOf(): String = when {
+        nNew > 0 && nUpd > 0 -> "NEW+UPDATED"
+        nNew > 0 -> "NEW"
+        nUpd > 0 -> "UPDATED"
+        else -> "SAME"
+    }
+
+    private fun finish(dry: Boolean) {
+        val k = Report.counts(ctx)
+        Store.log(ctx, "RUN FINISHED [${Store.scopeLabel()}]: existing ${k.pre}, new ${k.added}, updated ${k.updated}, fail ${k.failed}, pending ${k.pending}")
+        var msg = if (stopFlag) "Stopped" else "Finished"
+        if (!dry) {
+            val ok = Exporter.saveText(ctx, Report.build(ctx), "sis_report_" + (if (Store.scope.isEmpty()) "monthly" else Store.scope) + "_" + Exporter.stamp() + ".csv")
+            msg += if (ok) ". Report saved in Downloads/SISHelper" else ". Report could not be saved"
+        }
+        svc.note("$msg\nexisting ${k.pre} | new ${k.added} | updated ${k.updated} | fail ${k.failed}")
+    }
+
+    fun stop() { stopFlag = true }
+
+    /** Short, temporary glitches that usually succeed on a second try. */
+    private fun isTransient(res: String): Boolean =
+        res.startsWith("FAIL") && (res.contains("Search screen") || res.contains("Search button") ||
+            res.contains("Form-B field") || res.contains("Update page did not open") ||
+            res.contains("Monthly Test did not open") || res.contains("Monthly Test tab not") ||
+            res.contains("Year/Month") || res.contains("Subject row") || res.contains("No subjects found") ||
+            res.contains("Result tab did not open") || res.contains("Result tab not found"))
+
+    fun start(dry: Boolean, limit: Int, onlyFailed: Boolean, tab: Int, term: Int, overwriteOn: Boolean) {
+        if (running) { svc.note("Already running"); return }
+        if (tab == 2 && term !in 1..3) { svc.note("Select a term first"); return }
+        curTab = tab
+        curTerm = term
+        overwrite = overwriteOn
+        Store.scope = if (tab == 2) "sba$term" else ""
+        val label = Store.scopeLabel()
+        val everyone = Store.load(ctx)
+        val list = if (onlyFailed) everyone.filter { (Store.status(ctx, it.formB) ?: "").startsWith("FAIL") } else everyone
+        if (list.isEmpty()) { svc.note(if (onlyFailed) "No failed students" else "No students: import the CSV first"); return }
+        stopFlag = false
+        running = true
+        val t = Thread {
+            var failStreak = 0
+            var successCount = 0
+            var failedCount = 0
+            var skippedCount = 0
+            var completedCount = 0
+            val studentLines = StringBuilder()
+            val total = list.size
+            try {
+                for ((index, s) in list.withIndex()) {
+                    if (stopFlag) break
+                    // Full-class Dry Run intentionally ignores the live-run limit.
+                    if (!dry && limit > 0 && completedCount >= limit) break
+                    val studentName = s.nameSis.ifBlank { s.nameForm }
+                    svc.note("Student ${index + 1} of $total\n${s.roll} $studentName\n${if (dry) "DRY RUN" else "Processing"}")
+                    if (s.formB.isBlank() || s.marks.values.all { it.isBlank() }) {
+                        skippedCount++
+                        val why = if (s.formB.isBlank()) "SKIP: Form-B missing" else "SKIP: no marks in CSV"
+                        Store.log(ctx, "[$label] ${s.roll} $studentName [${s.section}] -> $why")
+                        studentLines.append("${index + 1}. ${s.roll} $studentName: $why\n")
+                        completedCount++
+                        continue
+                    }
+                    val sig = s.marks.values.joinToString("|").hashCode().toString()
+                    if (!dry && Store.status(ctx, s.formB) == "OK:$sig") {
+                        skippedCount++
+                        Store.log(ctx, "[$label] ${s.roll} $studentName [${s.section}] -> SKIP: already completed")
+                        studentLines.append("${index + 1}. ${s.roll} $studentName: SKIP: already completed\n")
+                        completedCount++
+                        continue
+                    }
+                    var res = process(s, dry)
+                    if (!dry && isTransient(res)) {
+                        Store.log(ctx, "  retrying: $res")
+                        Thread.sleep(300)
+                        res = process(s, false)
+                    }
+                    Store.log(ctx, "[$label] ${s.roll} $studentName [${s.section}] -> $res")
+                    studentLines.append("${index + 1}. ${s.roll} $studentName [${s.section}]: $res\n")
+                    completedCount++
+                    if (res == "STOP") break
+
+                    if (dry) {
+                        when {
+                            res.startsWith("DRY:") || res.startsWith("SAME:") -> successCount++
+                            res.startsWith("SKIP:") -> skippedCount++
+                            else -> failedCount++
+                        }
+                        if (res.contains("SAFETY STOP")) {
+                            Store.log(ctx, "DRY RUN ABORTED: unsafe navigation state; no further student opened")
+                            break
+                        }
+                        // Continue after an individual error only when the next search
+                        // screen is visibly confirmed. Never guess the current SIS page.
+                        if (!onSearch() && !closeDryRunAndReturnToSearch()) {
+                            Store.log(ctx, "DRY RUN ABORTED: Search screen not confirmed after ${s.formB}")
+                            break
+                        }
+                        continue
+                    }
+
+                    if (!res.startsWith("SKIP")) {
+                        val kind = if (res.startsWith("SAME") || res.startsWith("OK")) kindOf() else "FAIL"
+                        Store.saveRecord(ctx, s.formB, kind, anyPrior, res, detail.toString())
+                    }
+                    if (res.startsWith("SAME")) {
+                        Store.setStatus(ctx, s.formB, "OK:$sig")
+                        continue
+                    }
+                    if (res.startsWith("SKIP")) continue
+                    if (res.startsWith("OK")) {
+                        Store.setStatus(ctx, s.formB, "OK:$sig")
+                        failStreak = 0
+                    } else {
+                        Store.setStatus(ctx, s.formB, "FAIL")
+                        failStreak++
+                        if (failStreak >= 3) { svc.note("Stopped: 3 failures in a row. Check the Log"); break }
+                    }
+                }
+                if (dry) {
+                    val completion = if (stopFlag) "STOPPED BY USER" else if (completedCount >= total) "COMPLETED" else "PARTIAL / SAFETY STOP"
+                    val report = "SBA FULL-CLASS DRY RUN\n" +
+                        "Term: ${when (curTerm) { 1 -> "1st Term"; 2 -> "2nd Term"; else -> "Final Term" }}\n" +
+                        "Total students: $total\n" +
+                        "Successfully tested: $successCount\n" +
+                        "Failed: $failedCount\n" +
+                        "Skipped: $skippedCount\n" +
+                        "Processed: $completedCount of $total\n" +
+                        "Final status: $completion\n\n" + studentLines.toString()
+                    Store.log(ctx, report)
+                    try {
+                        Exporter.saveText(ctx, report, "SBA_DryRun_${Exporter.stamp()}.txt")
+                    } catch (e: Exception) {
+                        Store.log(ctx, "Dry Run report export failed: ${e.message}")
+                    }
+                    svc.note("DRY RUN $completion\nTotal: $total | Tested: $successCount | Failed: $failedCount | Skipped: $skippedCount\nProcessed: $completedCount/$total\nReport saved if storage is available; see Log for student details")
+                } else {
+                    finish(false)
+                }
+            } catch (e: Exception) {
+                Store.log(ctx, "CRASH: ${e.message}")
+                svc.note("Error: ${e.message}")
+            }
+            running = false
+        }
+        t.isDaemon = true
+        t.start()
+    }
+
+}
