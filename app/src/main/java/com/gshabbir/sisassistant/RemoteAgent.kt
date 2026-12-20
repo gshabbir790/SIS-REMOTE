@@ -53,6 +53,8 @@ object RemoteAgent {
     private var deviceListener: ListenerRegistration? = null
     private var cmdListener: ListenerRegistration? = null
     private var initialBatch = true
+    private var csvListener: ListenerRegistration? = null
+    private val csvInFlight = HashSet<String>()
 
     private val inFlight = HashSet<String>()
     private val queue = java.util.ArrayDeque<Pair<DocumentSnapshot, Boolean>>()
@@ -125,6 +127,7 @@ object RemoteAgent {
         if (device == null) { connect(); return }
         if (deviceListener == null) attachDeviceListener()
         if (device?.boundToThisUid == true && cmdListener == null) attachCommandListener()
+        if (device?.boundToThisUid == true && csvListener == null) attachTransferListener()
         writeHeartbeat()
         active?.touch()
         rescanQueued()
@@ -177,6 +180,7 @@ object RemoteAgent {
         device = st
         if (st.boundToThisUid && cmdListener == null) { attachCommandListener(); recoverInterruptedRun() }
         if (!st.boundToThisUid && cmdListener != null) { cmdListener?.remove(); cmdListener = null }
+        if (!st.boundToThisUid && csvListener != null) { csvListener?.remove(); csvListener = null }
         if (!st.approved && HelperService.instance?.isRunnerBusy() == true) {
             // Locked / un-approved / expired while a job is running: stop at once.
             HelperService.instance?.requestStop()
@@ -209,11 +213,101 @@ object RemoteAgent {
                 if (ch.type == DocumentChange.Type.ADDED || ch.type == DocumentChange.Type.MODIFIED) enqueue(ch.document, initial)
             }
         }
+        attachTransferListener()
+    }
+
+    // =====================================================================================
+    // student CSV transfer (dashboard -> this tablet)
+    // =====================================================================================
+
+    private fun attachTransferListener() {
+        csvListener?.remove()
+        csvListener = db().collection("sis_csv_transfers")
+            .whereEqualTo("targetUid", uid)
+            .whereEqualTo("status", "queued")
+            .addSnapshotListener { snap, err ->
+                if (err != null) {
+                    recordError("CSV listener: " + err.code.name)
+                    csvListener?.remove()
+                    csvListener = null          // re-attached by the next tick
+                    return@addSnapshotListener
+                }
+                if (snap == null) return@addSnapshotListener
+                for (ch in snap.documentChanges) {
+                    if (ch.type == DocumentChange.Type.ADDED || ch.type == DocumentChange.Type.MODIFIED) handleTransfer(ch.document)
+                }
+            }
+    }
+
+    private fun validateTransfer(doc: DocumentSnapshot, text: String, kind: String): String? {
+        val st = device ?: return "Device record is not loaded yet"
+        if (!st.approved) return "Device is not approved, is locked, or its license expired"
+        if (doc.getString("deviceId") != deviceId) return "CSV is addressed to a different device"
+        if (doc.getString("targetUid") != uid) return "CSV is addressed to a different installation"
+        if (st.schoolId.isBlank() || doc.getString("schoolId") != st.schoolId) return "Wrong school: the CSV is for a different school than the one assigned to this device"
+        if (kind != "monthly" && kind != "sba") return "Unknown CSV kind"
+        if (active != null || HelperService.instance?.isRunnerBusy() == true) return "A job is running: CSV import refused"
+        val rows = Store.parseCsv(text)
+        if (rows.size < 2) return "The CSV has no student rows"
+        if (rows.size > 3001) return "The CSV has too many rows"
+        if (rows[0].size < 8) return "The CSV needs at least 8 columns (roll, name, father, Form-B, section, ...)"
+        return null
+    }
+
+    /**
+     * Imports a CSV. The server write that marks it imported (and blanks its content) is acknowledged
+     * FIRST, so it is imported at most once and never after it expired; only then is the file stored.
+     */
+    private fun handleTransfer(doc: DocumentSnapshot) {
+        val id = doc.id
+        if (doc.getString("status") != "queued" || !csvInFlight.add(id)) return
+        val text = doc.getString("content") ?: ""
+        val kind = doc.getString("kind") ?: ""
+        val reason = validateTransfer(doc, text, kind)
+        if (reason != null) {
+            finishTransfer(id, "rejected", reason, null) { csvInFlight.remove(id) }
+            return
+        }
+        val students = Store.parseCsv(text).size - 1
+        val result = HashMap<String, Any>()
+        result["students"] = students
+        result["kind"] = kind
+        finishTransfer(id, "imported", null, result) { ok ->
+            if (ok) {
+                try {
+                    Store.importCsv(app, text, kind == "sba")
+                    lastError = ""
+                    lastErrorAt = 0L
+                } catch (e: Exception) {
+                    recordError("CSV import failed after acknowledgement: " + e.javaClass.simpleName)
+                }
+                writeHeartbeat()
+            }
+            csvInFlight.remove(id)
+        }
+    }
+
+    private fun finishTransfer(id: String, status: String, error: String?, result: Map<String, Any>?, cb: (Boolean) -> Unit) {
+        val m = HashMap<String, Any>()
+        m["status"] = status
+        m["content"] = ""                       // student data is erased from the server
+        m["updatedAt"] = FieldValue.serverTimestamp()
+        m["completedAt"] = FieldValue.serverTimestamp()
+        if (result != null) m["result"] = result
+        if (error != null) m["errorMessage"] = error.take(480)
+        db().collection("sis_csv_transfers").document(id).update(m)
+            .addOnSuccessListener { cb(true) }
+            .addOnFailureListener { cb(false) }
     }
 
     /** Safety net for a dropped listener or a missed event. */
     private fun rescanQueued() {
         if (uid.isEmpty() || device?.boundToThisUid != true) return
+        db().collection("sis_csv_transfers")
+            .whereEqualTo("targetUid", uid)
+            .whereEqualTo("status", "queued")
+            .get(Source.SERVER)
+            .addOnSuccessListener { qs -> for (d in qs.documents) handleTransfer(d) }
         db().collection("sis_commands")
             .whereEqualTo("targetUid", uid)
             .whereEqualTo("status", "queued")
