@@ -102,6 +102,16 @@ object DeviceLicense {
         val appVersion = appVersion(context)
 
         var snap = readDevice(ref)
+        // Legacy open rules may allow reading a record owned by another UID.
+        // Request a bind even when that read succeeds.
+        if (snap != null && snap.exists()) {
+            val owner = snap.getString("ownerUid") ?: ""
+            val pending = snap.getString("pendingUid") ?: ""
+            if (owner != uid && pending != uid) {
+                await(ref.update("pendingUid", uid))
+                snap = readDevice(ref)
+            }
+        }
         if (snap == null) {
             // Record exists but is not ours: ask the administrator to bind this UID.
             try { await(ref.update("pendingUid", uid)) } catch (e: Exception) { if (!isDenied(e)) throw e }
