@@ -5,6 +5,11 @@ on:
   push:
     branches:
       - main
+    paths-ignore:
+      - 'docs/**'
+      - 'firestore.rules'
+      - '*.md'
+      - '*.txt'
 
 permissions:
   contents: read
@@ -28,36 +33,49 @@ jobs:
         with:
           gradle-version: '8.7'
 
+      - name: Check required secrets (values are never printed)
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+          SIS_KEYSTORE_PASSWORD: ${{ secrets.SIS_KEYSTORE_PASSWORD }}
+          SIS_KEY_PASSWORD: ${{ secrets.SIS_KEY_PASSWORD }}
+        run: |
+          missing=0
+          for name in GOOGLE_SERVICES_JSON SIS_KEYSTORE_PASSWORD SIS_KEY_PASSWORD; do
+            if [ -z "${!name}" ]; then
+              echo "::error::Repository secret $name is missing (Settings > Secrets and variables > Actions)"
+              missing=1
+            fi
+          done
+          exit $missing
+
       - name: Create Firebase configuration
         env:
           GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
         run: |
-          if [ -z "$GOOGLE_SERVICES_JSON" ]; then
-            echo "Firebase configuration secret is missing"
-            exit 1
-          fi
           printf '%s' "$GOOGLE_SERVICES_JSON" > app/google-services.json
 
-      - name: Decode release keystore if configured
+      - name: Restore signing keystore (optional secret, otherwise the committed keystore is used)
         env:
           SIS_KEYSTORE_BASE64: ${{ secrets.SIS_KEYSTORE_BASE64 }}
         run: |
           if [ -n "$SIS_KEYSTORE_BASE64" ]; then
-            echo "$SIS_KEYSTORE_BASE64" | base64 -d > /tmp/sishelper.jks
+            printf '%s' "$SIS_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/sishelper.jks"
+            echo "SIS_KEYSTORE_FILE=$RUNNER_TEMP/sishelper.jks" >> "$GITHUB_ENV"
           fi
 
-      - name: Build Debug & Release APK
+      - name: Build optimized APK
         env:
-          SIS_KEYSTORE_PATH: /tmp/sishelper.jks
           SIS_KEYSTORE_PASSWORD: ${{ secrets.SIS_KEYSTORE_PASSWORD }}
-          SIS_KEY_ALIAS: ${{ secrets.SIS_KEY_ALIAS }}
           SIS_KEY_PASSWORD: ${{ secrets.SIS_KEY_PASSWORD }}
-        run: |
-          gradle assembleDebug assembleRelease --no-daemon
+          SIS_KEY_ALIAS: ${{ secrets.SIS_KEY_ALIAS }}
+        run: gradle assembleDebug --no-daemon
 
-      - name: Upload APK artifacts
+      - name: Check APK size
+        run: ls -lh app/build/outputs/apk/debug/*.apk
+
+      - name: Upload optimized APK
         uses: actions/upload-artifact@v4
         with:
-          name: SIS-Assistant-APK
-          path: app/build/outputs/apk/*/*.apk
+          name: SIS-Assistant-Optimized
+          path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
