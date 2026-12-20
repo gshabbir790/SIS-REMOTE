@@ -1,295 +1,336 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>SIS Assistant – Central Control</title>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>SIS Assistant – Central Control</title>
 <style>
-:root{font-family:system-ui;color:#172033;background:#f3f6fb}*{box-sizing:border-box}body{margin:0}header{background:#14264b;color:white;padding:16px 20px;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}main{max-width:1200px;margin:20px auto;padding:0 14px}.card{background:white;border-radius:14px;padding:16px;margin:12px 0;box-shadow:0 3px 14px #10204010}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:10px}.stat b{display:block;font-size:24px}.muted{color:#68758a;font-size:13px}input,select,button{font:inherit;padding:9px 11px;border:1px solid #ccd4e1;border-radius:8px}button{background:#183b76;color:white;border:0;cursor:pointer}button:disabled{opacity:.5;cursor:not-allowed}.danger{background:#b42318}.ok{background:#16834a}.warn{background:#b5651d}.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}input,select{min-width:150px;flex:1}table{border-collapse:collapse;width:100%;font-size:13px}td,th{text-align:left;padding:9px;border-bottom:1px solid #e9edf3}.scroll{overflow:auto}.hide{display:none}.tag{border-radius:20px;padding:2px 9px;background:#e8eef8;display:inline-block}.bar{height:10px;background:#e2e8f0;border-radius:999px;overflow:hidden;min-width:90px}.bar>i{display:block;height:100%;background:#16834a}#login{max-width:400px;margin:10vh auto}#notice,#error{color:#a12619;white-space:pre-wrap}label input{min-width:0;flex:0}
+:root{--bg:#f3f6fb;--card:#fff;--ink:#172033;--mut:#68758a;--line:#e3e8f0;--pri:#183b76;--ok:#16834a;--bad:#b42318;--warn:#b7791f;--info:#2563eb}
+*{box-sizing:border-box}html{-webkit-text-size-adjust:100%}
+body{margin:0;font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:var(--ink);background:var(--bg)}
+header{background:#14264b;color:#fff;padding:12px 16px;display:flex;justify-content:space-between;align-items:center;gap:10px;position:sticky;top:0;z-index:5}
+header b{font-size:16px}header .who{font-size:12px;opacity:.8}
+nav{display:flex;gap:6px;overflow-x:auto;padding:10px 12px;background:#fff;border-bottom:1px solid var(--line);position:sticky;top:50px;z-index:4}
+nav button{background:#eef2f9;color:var(--ink);white-space:nowrap;min-height:40px}
+nav button.on{background:var(--pri);color:#fff}
+main{max-width:1180px;margin:0 auto;padding:12px}
+.card{background:var(--card);border-radius:14px;padding:14px;margin:12px 0;box-shadow:0 2px 12px #10204012}
+h2{margin:4px 0 10px;font-size:19px}h3{margin:6px 0 8px;font-size:16px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(135px,1fr));gap:10px}
+.stat{padding:12px}.stat b{display:block;font-size:26px}.stat span{color:var(--mut);font-size:13px}
+.muted{color:var(--mut);font-size:13px}
+input,select,button,textarea{font:inherit;padding:10px;border:1px solid #ccd4e1;border-radius:8px;min-height:42px}
+button{background:var(--pri);color:#fff;border:0;cursor:pointer}
+button:disabled{opacity:.45;cursor:not-allowed}
+button.ok{background:var(--ok)}button.danger{background:var(--bad)}button.warn{background:var(--warn)}button.ghost{background:#e8eef8;color:var(--ink)}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}.end{justify-content:flex-end}
+input{min-width:0;flex:1 1 160px}
+input[type=checkbox]{flex:0 0 auto;width:22px;height:22px;min-height:0;padding:0;margin:0}select{flex:1 1 150px}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:14px}td,th{text-align:left;padding:9px 8px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-size:12px;color:var(--mut);text-transform:uppercase;letter-spacing:.03em}
+.tag{display:inline-block;border-radius:20px;padding:2px 9px;font-size:12px;background:#e8eef8;white-space:nowrap}
+.t-ok{background:#dcfce7;color:#14532d}.t-bad{background:#fee2e2;color:#7f1d1d}.t-warn{background:#fef3c7;color:#78350f}.t-info{background:#dbeafe;color:#1e3a8a}.t-off{background:#e5e7eb;color:#374151}
+.hide{display:none!important}
+.bar{height:12px;background:#e5eaf3;border-radius:8px;overflow:hidden}.bar i{display:block;height:100%;background:var(--ok);transition:width .4s}
+.bar.dry i{background:var(--info)}
+.kv{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:6px 14px;font-size:14px}.kv div span{color:var(--mut);display:block;font-size:12px}
+.job{border:1px solid var(--line);border-radius:12px;padding:12px;margin:10px 0}
+.summary{background:#f8fafc;border:1px dashed #c3cde0;border-radius:10px;padding:10px;font-size:14px}
+.warnbox{background:#fff7ed;border:1px solid #fed7aa;border-radius:10px;padding:10px;font-size:14px;margin:8px 0}
+#login,#denied{max-width:400px;margin:10vh auto;padding:0 12px}
+#notice{color:#a12619;white-space:pre-wrap;font-size:14px;min-height:1em}
+dialog{border:0;border-radius:14px;padding:16px;max-width:min(560px,94vw);width:100%;box-shadow:0 10px 40px #0005}
+dialog::backdrop{background:#0008}
+dialog input{width:100%;margin:4px 0 10px}
+code{font-size:12px;word-break:break-all}
+@media(max-width:720px){
+ .rt thead{display:none}.rt tr{display:block;border:1px solid var(--line);border-radius:10px;margin:8px 0;padding:6px}
+ .rt td{display:flex;justify-content:space-between;gap:10px;border:0;padding:5px 6px;text-align:right}
+ .rt td::before{content:attr(data-l);color:var(--mut);font-size:12px;text-align:left;flex:0 0 38%}
+ button{min-height:44px}
+}
 </style></head><body>
-<div id="login" class="card">
-  <h2>SIS Assistant Admin</h2>
-  <p class="muted">Sign in with an authorized Firebase administrator account.</p>
-  <input id="email" type="email" placeholder="Admin email">
-  <p><input id="password" type="password" placeholder="Password"></p>
-  <button id="loginBtn">Sign in</button>
-  <p id="error"></p>
-</div>
+
+<div id="login" class="card"><h2>SIS Assistant Admin</h2><p class="muted">Sign in with your Firebase administrator account.</p>
+<input id="email" type="email" placeholder="Admin email" autocomplete="username"><p><input id="password" type="password" placeholder="Password" autocomplete="current-password"></p>
+<button id="loginBtn">Sign in</button><p id="loginErr" style="color:#a12619"></p></div>
+
+<div id="denied" class="card hide"><h2>Not authorized</h2><p>This account is signed in but is not an active SIS administrator.</p>
+<p class="muted">In the Firebase Console create the document <code>sis_admins/<span id="deniedUid"></span></code> with field <code>active</code> = true (boolean). Then sign in again.</p><button id="deniedOut" class="ghost">Sign out</button></div>
+
 <div id="app" class="hide">
-  <header>
-    <div><b>SIS Assistant · Central Control</b> <span class="muted" id="adminUid" style="color:#cbd5e1"></span></div>
-    <button id="logout">Sign out</button>
-  </header>
-  <main>
-    <div class="grid">
-      <div class="card stat"><b id="kSchools">0</b><span>Schools</span></div>
-      <div class="card stat"><b id="kDevices">0</b><span>Devices</span></div>
-      <div class="card stat"><b id="kActive">0</b><span>Active</span></div>
-      <div class="card stat"><b id="kPending">0</b><span>Pending</span></div>
-      <div class="card stat"><b id="kLocked">0</b><span>Locked</span></div>
-      <div class="card stat"><b id="kOnline">0</b><span>Online</span></div>
-      <div class="card stat"><b id="kRunning">0</b><span>Running Jobs</span></div>
-      <div class="card stat"><b id="kDone">0</b><span>Completed</span></div>
-      <div class="card stat"><b id="kFailed">0</b><span>Failed Jobs</span></div>
-    </div>
-    <p id="notice" role="status"></p>
+<header><div><b>SIS Assistant · Central Control</b><div class="who" id="who"></div></div><button id="logout" class="ghost">Sign out</button></header>
+<nav id="nav"></nav>
+<main>
+<p id="notice" role="status"></p>
 
-    <div class="card">
-      <h3>Remote Control Panel</h3>
-      <div class="row">
-        <select id="cmdDevice"><option value="">Select approved device</option></select>
-        <select id="cmdScope">
-          <option value="">Monthly Test (scope="")</option>
-          <option value="sba1">SBA Term 1 (sba1)</option>
-          <option value="sba2">SBA Term 2 (sba2)</option>
-          <option value="sba3">SBA Final Term (sba3)</option>
-        </select>
-        <select id="cmdMode">
-          <option value="all">All students</option>
-          <option value="5">First 5 students</option>
-          <option value="failed">Retry failed only</option>
-        </select>
-        <label><input id="cmdOverwrite" type="checkbox"> Overwrite SBA</label>
-      </div>
-      <div class="row" style="margin-top:10px">
-        <button id="btnStatus">STATUS</button>
-        <button id="btnSync">SYNC</button>
-        <button class="warn" id="btnDry">DRY RUN</button>
-        <button class="ok" id="btnStart">START</button>
-        <button class="danger" id="btnStop">STOP</button>
-      </div>
-      <p class="muted" id="cmdSummary">Select a device and review scope/term before dispatching.</p>
-    </div>
+<section id="s-overview"><div class="card"><h2>Dashboard overview</h2><div class="grid" id="stats"></div><p class="muted">Job counts cover the most recent 300 runs. “Online” means a heartbeat within the last 2½ minutes.</p></div></section>
 
-    <div class="card">
-      <h3>Register school</h3>
-      <div class="row">
-        <input id="schoolName" placeholder="School name (e.g. GHSS WARYAM WALA)">
-        <input id="schoolCode" placeholder="EMIS code (e.g. 33230003)">
-        <button id="addSchool">Add school</button>
-      </div>
-      <div class="scroll" style="margin-top:10px">
-        <table><thead><tr><th>School</th><th>EMIS</th><th>Devices</th><th>Action</th></tr></thead><tbody id="schoolRows"></tbody></table>
-      </div>
-    </div>
+<section id="s-devices" class="hide"><div class="card"><h2>Device management</h2>
+<div class="row"><input id="devSearch" placeholder="Search device ID, model, school"></div>
+<div class="scroll"><table class="rt"><thead><tr><th>Device</th><th>Model</th><th>School</th><th>EMIS</th><th>Approval</th><th>Online</th><th>Activity</th><th>Last seen</th><th>Accessibility</th><th>Current job</th><th>Actions</th></tr></thead><tbody id="devRows"></tbody></table></div></div></section>
 
-    <div class="card">
-      <h3>Device management</h3>
-      <div class="row"><input id="search" placeholder="Search device ID, model, school"><button id="refresh">Refresh</button></div>
-      <div class="scroll">
-        <table><thead><tr><th>Device</th><th>Model</th><th>School</th><th>Status</th><th>Online</th><th>State</th><th>Job</th><th>Last seen</th><th>Actions</th></tr></thead><tbody id="deviceRows"></tbody></table>
-      </div>
-    </div>
-
-    <div class="card">
-      <h3>Live & Historical Upload Jobs</h3>
-      <div class="row" style="margin-bottom:8px">
-        <input id="jobFilter" placeholder="Filter by job, school, device, status">
-        <select id="jobStatusFilter">
-          <option value="">All statuses</option>
-          <option value="running">running</option>
-          <option value="completed">completed</option>
-          <option value="stopped">stopped</option>
-          <option value="failed">failed</option>
-        </select>
-      </div>
-      <div class="scroll">
-        <table><thead><tr><th>Job</th><th>School</th><th>Device</th><th>Scope</th><th>Status</th><th>Progress</th><th>Counts</th><th>Updated</th></tr></thead><tbody id="jobRows"></tbody></table>
-      </div>
-    </div>
-
-    <div class="card">
-      <h3>Licensing switch</h3>
-      <label><input id="licenseRequired" type="checkbox"> Require device approval</label>
-      <button id="saveConfig">Save setting</button>
-      <span id="configMsg"></span>
-    </div>
-
-    <div class="card">
-      <h3>Audit logs</h3>
-      <div class="scroll">
-        <table><thead><tr><th>Time</th><th>Admin UID</th><th>Action</th><th>Target</th><th>Detail</th></tr></thead><tbody id="auditRows"></tbody></table>
-      </div>
-    </div>
-  </main>
+<section id="s-control" class="hide">
+<div class="card"><h2>Remote control panel</h2>
+<div class="row"><select id="ctlDevice"></select></div><div id="ctlCard" style="margin-top:10px"></div></div>
+<div class="card"><h3>Job configuration</h3>
+<div class="row">
+ <select id="jobTab"><option value="monthly">Monthly Test</option><option value="sba">SBA</option></select>
+ <select id="jobTerm"><option value="">Select SBA term…</option><option value="1">SBA Term 1</option><option value="2">SBA Term 2</option><option value="3">SBA Final Term</option></select>
+ <select id="jobMode"><option value="first5">First 5 students</option><option value="all">All students</option><option value="retry">Retry failed students</option></select>
+ <label class="row" style="flex:0 0 auto;gap:6px"><input id="jobOverwrite" type="checkbox"> Overwrite ON</label>
 </div>
+<div class="summary" id="jobSummary" style="margin-top:10px"></div>
+<div class="row" style="margin-top:12px">
+ <button id="bStatus" class="ghost">STATUS</button><button id="bSync" class="ghost">SYNC</button>
+ <button id="bDry" class="warn">DRY RUN</button><button id="bStart" class="ok">START</button><button id="bStop" class="danger">STOP</button>
+</div><p class="muted" id="ctlWhy"></p></div></section>
+
+<section id="s-live" class="hide"><div class="card"><h2>Live job monitoring</h2><div id="liveJobs"></div></div>
+<div class="card"><h3>Recent commands</h3><div class="scroll"><table class="rt"><thead><tr><th>Command</th><th>Type</th><th>Device</th><th>Status</th><th>Created</th><th>Result / error</th></tr></thead><tbody id="cmdRows"></tbody></table></div></div></section>
+
+<section id="s-history" class="hide"><div class="card"><h2>Job history</h2>
+<div class="row"><input id="hSearch" placeholder="Search job ID, device, school"><select id="hStatus"><option value="">All statuses</option></select><select id="hSchool"><option value="">All schools</option></select><select id="hDevice"><option value="">All devices</option></select><input id="hFrom" type="date" title="From"><input id="hTo" type="date" title="To"></div>
+<div class="scroll"><table class="rt"><thead><tr><th>Job</th><th>School</th><th>Device</th><th>Scope</th><th>Mode</th><th>Status</th><th>Result</th><th>Started</th><th></th></tr></thead><tbody id="hRows"></tbody></table></div></div></section>
+
+<section id="s-audit" class="hide"><div class="card"><h2>Audit logs</h2>
+<div class="row"><input id="aSearch" placeholder="Search target, details, admin"><select id="aAction"><option value="">All actions</option></select></div>
+<div class="scroll"><table class="rt"><thead><tr><th>Time</th><th>Administrator</th><th>Action</th><th>Target</th><th>Details</th></tr></thead><tbody id="aRows"></tbody></table></div></div></section>
+
+<section id="s-schools" class="hide">
+<div class="card"><h2>Schools</h2><div class="row"><input id="schoolName" placeholder="School name"><input id="schoolCode" placeholder="School code / EMIS"><button id="addSchool">Add school</button></div>
+<div class="scroll"><table class="rt"><thead><tr><th>School</th><th>Code / EMIS</th><th>Devices</th><th>Active</th><th>Action</th></tr></thead><tbody id="schoolRows"></tbody></table></div>
+<p class="muted">Unassign all devices before deleting a school. Commands are refused for inactive schools.</p></div>
+<div class="card"><h3>Licensing</h3><p class="muted">When on, a tablet needs administrator approval to use the app. Remote commands always require an approved, bound device.</p>
+<div class="row"><label class="row"><input id="licenseRequired" type="checkbox"> Require device approval</label><button id="saveConfig">Save setting</button></div></div></section>
+</main></div>
+<dialog id="dlg"></dialog>
+
 <script type="module">
 import{initializeApp}from'https://www.gstatic.com/firebasejs/13.2.0/firebase-app.js';
 import{getAuth,signInWithEmailAndPassword,onAuthStateChanged,signOut}from'https://www.gstatic.com/firebasejs/13.2.0/firebase-auth.js';
-import{getFirestore,collection,getDoc,getDocs,doc,setDoc,updateDoc,deleteDoc,addDoc,serverTimestamp,Timestamp,query,orderBy,limit}from'https://www.gstatic.com/firebasejs/13.2.0/firebase-firestore.js';
-
+import{getFirestore,collection,doc,getDoc,setDoc,updateDoc,deleteDoc,writeBatch,serverTimestamp,Timestamp,query,orderBy,limit,onSnapshot}from'https://www.gstatic.com/firebasejs/13.2.0/firebase-firestore.js';
 const app=initializeApp({apiKey:"AIzaSyALtNdUPsCIQ5jK84C0JLp_r0hJHgLMVMQ",authDomain:"gps-camera-9af65.firebaseapp.com",projectId:"gps-camera-9af65",storageBucket:"gps-camera-9af65.firebasestorage.app",messagingSenderId:"165291844049",appId:"1:165291844049:web:4570ca140e194929ec00f0"});
-const auth=getAuth(app),db=getFirestore(app),$=id=>document.getElementById(id),esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const STALE_MS=90_000;
-let schools=[],devices=[],runs=[],audits=[];
+const auth=getAuth(app),db=getFirestore(app),$=id=>document.getElementById(id);
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const ONLINE_MS=150000,STALE_RUN_MS=90000;
+const TERM=['','Term 1','Term 2','Final Term'];
+const REASON={NAME_MISMATCH:'Student name on SIS differs from CSV',FORMB_MISMATCH:'Form-B on SIS differs from CSV',STUDENT_NOT_FOUND:'Student not found in SIS search',INVALID_MARK:'Invalid or out-of-range mark',OVERWRITE_BLOCKED:'Existing value, Overwrite is OFF',TERM_NOT_OPEN:'Term not open in SIS',SEARCH_FAILED:'SIS search screen problem',SCREEN_NAVIGATION:'SIS screen navigation problem',SIS_REJECTED:'SIS rejected the save',OUTCOME_UNKNOWN:'Outcome unknown after save (verify manually)',SAFETY_STOP:'Safety stop',FAILED_OTHER:'Other failure'};
+let me=null,schools=[],devices=[],statuses={},runs=[],commands=[],audits=[],config={},unsubs=[],sweepTried=new Set(),raf=0,tab='overview';
 
-const notice=s=>{$('notice').textContent=s};
-async function audit(action,target,detail){
-  const u=auth.currentUser;if(!u)return;
-  await addDoc(collection(db,'sis_audit_logs'),{adminUid:u.uid,action,target,detail,createdAt:serverTimestamp()});
-}
-async function run(fn){try{notice('');await fn()}catch(e){notice('Error: '+e.message);alert(e.message)}}
+const notice=s=>{$('notice').textContent=s||''};
+async function run(fn){try{notice('');await fn()}catch(e){const m=e&&e.code==='permission-denied'?'Permission denied by Firestore rules (are you an active admin, and is the device approved, bound and assigned to an active school?)':(e.message||String(e));notice('Error: '+m);throw e}}
+const guard=fn=>(...a)=>run(()=>fn(...a)).catch(()=>{});
+const ms=t=>t?.toMillis?t.toMillis():0;
+const fmt=t=>{const v=ms(t);return v?new Date(v).toLocaleString():'–'};
+const short=s=>String(s||'').slice(0,8);
+const tagc=(t,c)=>`<span class="tag t-${c}">${esc(t)}</span>`;
+const school=id=>schools.find(s=>s.id===id);
+const schoolName=id=>school(id)?.name||id||'–';
+const scopeLabel=r=>r.tab===2?'SBA – '+(TERM[r.term]||'?'):'Monthly Test';
 
-$('loginBtn').onclick=async()=>{
-  try{
-    const cred=await signInWithEmailAndPassword(auth,$('email').value.trim(),$('password').value);
-    const adm=await getDoc(doc(db,'sis_admins',cred.user.uid));
-    if(!adm.exists()||adm.data()?.active!==true){
-      await signOut(auth);
-      $('error').textContent='Account is not an active SIS administrator.';
-      return;
-    }
-    $('error').textContent='';
-    await audit('LOGIN',cred.user.uid,'Admin dashboard sign-in');
-  }catch(e){$('error').textContent=e.message;}
-};
-$('logout').onclick=async()=>{await audit('LOGOUT',auth.currentUser?.uid||'','Sign out');await signOut(auth);};
-
+/* ---------------- auth ---------------- */
+$('loginBtn').onclick=async()=>{try{await signInWithEmailAndPassword(auth,$('email').value.trim(),$('password').value);$('loginErr').textContent=''}catch(e){$('loginErr').textContent=e.message}};
+$('logout').onclick=$('deniedOut').onclick=()=>signOut(auth);
 onAuthStateChanged(auth,async u=>{
-  if(!u){$('login').classList.remove('hide');$('app').classList.add('hide');return;}
-  const adm=await getDoc(doc(db,'sis_admins',u.uid));
-  if(!adm.exists()||adm.data()?.active!==true){await signOut(auth);return;}
-  $('adminUid').textContent='UID: '+u.uid;
-  $('login').classList.add('hide');$('app').classList.remove('hide');
-  await run(load);
+ unsubs.forEach(f=>f());unsubs=[];me=null;
+ $('login').classList.toggle('hide',!!u);$('app').classList.add('hide');$('denied').classList.add('hide');
+ if(!u)return;
+ let ok=false;
+ try{if(!u.isAnonymous){const a=await getDoc(doc(db,'sis_admins',u.uid));ok=a.exists()&&a.data().active===true}}catch(e){ok=false}
+ if(!ok){$('deniedUid').textContent=u.uid;$('denied').classList.remove('hide');return}
+ me=u;$('who').textContent=u.email||u.uid;$('app').classList.remove('hide');
+ subscribe();
+ try{await setDoc(doc(collection(db,'sis_audit')),auditData('LOGIN',u.uid,{}))}catch(e){}
 });
+function auditData(action,target,details){return{actorUid:me.uid,actorEmail:me.email||'',action,target:String(target||'').slice(0,120),details:details||{},at:serverTimestamp()}}
+const auditRef=()=>doc(collection(db,'sis_audit'));
 
-function isOnline(d){
-  const ms=d.lastSeen?.toDate?.()?.getTime()||0;
-  return d.online===true && (Date.now()-ms)<=STALE_MS;
+/* ---------------- live data ---------------- */
+function subscribe(){
+ const err=n=>e=>notice('Live data error ('+n+'): '+e.code);
+ const on=(q,fn,n)=>unsubs.push(onSnapshot(q,s=>{fn(s);dirty()},err(n)));
+ on(collection(db,'sis_schools'),s=>schools=s.docs.map(d=>({...d.data(),id:d.id})),'schools');
+ on(collection(db,'sis_devices'),s=>devices=s.docs.map(d=>({...d.data(),id:d.id})),'devices');
+ on(collection(db,'sis_device_status'),s=>{statuses={};s.docs.forEach(d=>statuses[d.id]=d.data())},'status');
+ on(query(collection(db,'sis_runs'),orderBy('updatedAt','desc'),limit(300)),s=>runs=s.docs.map(d=>({...d.data(),id:d.id})),'runs');
+ on(query(collection(db,'sis_commands'),orderBy('createdAt','desc'),limit(300)),s=>{commands=s.docs.map(d=>({...d.data(),id:d.id}));sweep()},'commands');
+ on(query(collection(db,'sis_audit'),orderBy('at','desc'),limit(300)),s=>audits=s.docs.map(d=>({...d.data(),id:d.id})),'audit');
+ on(doc(db,'sis_config','app'),s=>{config=s.data()||{};$('licenseRequired').checked=config.licenseRequired===true},'config');
 }
+function sweep(){for(const c of commands){if(c.status==='queued'&&ms(c.expiresAt)&&ms(c.expiresAt)<Date.now()-3000&&!sweepTried.has(c.id)){sweepTried.add(c.id);updateDoc(doc(db,'sis_commands',c.id),{status:'expired',updatedAt:serverTimestamp(),completedAt:serverTimestamp(),errorMessage:'Expired before the tablet accepted it'}).catch(()=>{})}}}
+const dirty=()=>{if(!raf)raf=requestAnimationFrame(()=>{raf=0;renderAll()})};
+setInterval(()=>{if(me)dirty()},15000);
 
-async function load(){
-  const [ss,ds,js,cfg,as]=await Promise.all([
-    getDocs(collection(db,'sis_schools')),
-    getDocs(collection(db,'sis_devices')),
-    getDocs(query(collection(db,'sis_runs'),orderBy('updatedAt','desc'),limit(150))),
-    getDocs(collection(db,'sis_config')),
-    getDocs(query(collection(db,'sis_audit_logs'),orderBy('createdAt','desc'),limit(100)))
-  ]);
-  schools=ss.docs.map(d=>({...d.data(),id:d.id}));
-  devices=ds.docs.map(d=>({...d.data(),id:d.id}));
-  runs=js.docs.map(d=>({...d.data(),id:d.id}));
-  audits=as.docs.map(d=>({...d.data(),id:d.id}));
+/* ---------------- derived device state ---------------- */
+const hb=d=>ms(statuses[d.id]?.lastHeartbeat);
+const online=d=>hb(d)>0&&Date.now()-hb(d)<ONLINE_MS;
+const approved=d=>d.allowed===true&&d.status==='active'&&!!d.ownerUid;
+const activeRun=id=>runs.find(r=>r.deviceId===id&&(r.status==='starting'||r.status==='running'));
+function approvalTag(d){if(d.status==='locked')return tagc('Locked','bad');if(!d.ownerUid)return tagc('Waiting for binding','warn');if(!approved(d))return tagc('Waiting for approval','warn');return tagc('Approved','ok')}
+function activityTag(d){if(!online(d))return tagc('Offline','off');const s=statuses[d.id]||{};return({busy:tagc('Busy','info'),error:tagc('Error','bad'),locked:tagc('Locked','bad'),pending:tagc('Waiting approval','warn')})[s.state]||tagc('Idle','ok')}
+function blockReason(d){
+ if(!d)return'Select a device.';if(d.status==='locked')return'Device is locked.';if(!d.ownerUid)return'Device is not bound to a verified identity yet (use Bind).';
+ if(!approved(d))return'Device is not approved.';if(!d.schoolId)return'No school assigned.';
+ const sc=school(d.schoolId);if(!sc)return'Assigned school record not found.';if(sc.active!==true)return'The assigned school is inactive.';
+ if(!online(d))return'Device is offline (no heartbeat in the last 2½ minutes).';return''}
 
-  $('kSchools').textContent=schools.length;
-  $('kDevices').textContent=devices.length;
-  $('kActive').textContent=devices.filter(d=>d.allowed&&d.status==='active').length;
-  $('kPending').textContent=devices.filter(d=>d.status==='pending'||(!d.allowed&&d.status!=='locked')).length;
-  $('kLocked').textContent=devices.filter(d=>d.status==='locked').length;
-  $('kOnline').textContent=devices.filter(isOnline).length;
-  $('kRunning').textContent=runs.filter(r=>r.status==='running').length;
-  $('kDone').textContent=runs.filter(r=>r.status==='completed').length;
-  $('kFailed').textContent=runs.filter(r=>r.status==='failed').length;
-
-  const conf=cfg.docs.find(d=>d.id==='app');
-  $('licenseRequired').checked=conf?.data()?.licenseRequired===true;
-
-  const sel=$('cmdDevice'),prev=sel.value;
-  sel.innerHTML='<option value="">Select device</option>'+devices.map(d=>`<option value="${esc(d.id)}" ${d.id===prev?'selected':''}>${esc(d.id)} (${esc(d.schoolId||'unassigned')})</option>`).join('');
-
-  renderSchools();renderDevices();renderJobs();renderAudits();
-}
-
-function renderSchools(){
-  $('schoolRows').innerHTML=schools.map(s=>`<tr><td>${esc(s.name)}</td><td>${esc(s.code||s.id)}</td><td>${devices.filter(d=>d.schoolId===s.id).length}</td><td><button class="danger" data-delete="${esc(s.id)}">Delete</button></td></tr>`).join('')||'<tr><td colspan="4">No schools.</td></tr>';
-  document.querySelectorAll('[data-delete]').forEach(b=>b.onclick=()=>run(async()=>{
-    const id=b.dataset.delete;
-    if(devices.some(d=>d.schoolId===id)){alert('Unassign devices first.');return;}
-    if(!confirm('Delete school '+id+'?'))return;
-    await deleteDoc(doc(db,'sis_schools',id));
-    await audit('DELETE_SCHOOL',id,'Deleted school');
-    await load();
-  }));
-}
-
+/* ---------------- rendering ---------------- */
+function renderAll(){renderStats();renderDevices();renderControl();renderLive();renderHistory();renderAudit();renderSchools()}
+function renderStats(){
+ const on=devices.filter(online).length,act=devices.filter(approved).length,lock=devices.filter(d=>d.status==='locked').length,pend=devices.filter(d=>d.status!=='locked'&&!approved(d)).length;
+ const rr=runs.filter(r=>r.status==='starting'||r.status==='running').length,cc=runs.filter(r=>r.status==='completed').length,ff=runs.filter(r=>r.status==='failed'||r.status==='interrupted').length;
+ const S=[['Total schools',schools.length],['Total devices',devices.length],['Active devices',act],['Pending approval',pend],['Locked devices',lock],['Online devices',on],['Running jobs',rr],['Completed jobs',cc],['Failed jobs',ff]];
+ $('stats').innerHTML=S.map(([l,v])=>`<div class="card stat" style="margin:0"><b>${v}</b><span>${l}</span></div>`).join('')}
+function deviceRowsBusy(){const a=document.activeElement;return a&&a.tagName==='SELECT'&&$('devRows').contains(a)}
 function renderDevices(){
-  const q=$('search').value.toLowerCase();
-  const list=devices.filter(d=>(d.id+' '+(d.model||'')+' '+(d.schoolId||'')).toLowerCase().includes(q));
-  $('deviceRows').innerHTML=list.map(d=>{
-    const on=isOnline(d);
-    return `<tr>
-      <td><code>${esc(d.id)}</code></td><td>${esc(d.model||'-')}</td>
-      <td><select data-school="${esc(d.id)}"><option value="">Unassigned</option>${schools.map(s=>`<option value="${esc(s.id)}" ${s.id===d.schoolId?'selected':''}>${esc(s.name)}</option>`).join('')}</select></td>
-      <td><span class="tag">${esc(d.status||'pending')}</span></td>
-      <td>${on?'<span class="tag" style="background:#dcfce7">ONLINE</span>':'<span class="tag">OFFLINE</span>'}</td>
-      <td>${esc(d.state||'-')}</td><td>${esc(d.currentJobId||'-')}</td>
-      <td>${esc(d.lastSeen?.toDate?.().toLocaleString()||'-')}</td>
-      <td><div class="row">
-        <button class="ok" data-approve="${esc(d.id)}">Approve</button>
-        <button class="danger" data-lock="${esc(d.id)}">Lock</button>
-      </div></td>
-    </tr>`;
-  }).join('')||'<tr><td colspan="9">No devices.</td></tr>';
-  document.querySelectorAll('[data-approve]').forEach(b=>b.onclick=()=>run(async()=>{
-    await updateDoc(doc(db,'sis_devices',b.dataset.approve),{allowed:true,status:'active',updatedAt:serverTimestamp()});
-    await audit('APPROVE_DEVICE',b.dataset.approve,'Approved device');await load();
-  }));
-  document.querySelectorAll('[data-lock]').forEach(b=>b.onclick=()=>run(async()=>{
-    await updateDoc(doc(db,'sis_devices',b.dataset.lock),{allowed:false,status:'locked',updatedAt:serverTimestamp()});
-    await audit('LOCK_DEVICE',b.dataset.lock,'Locked device');await load();
-  }));
-  document.querySelectorAll('[data-school]').forEach(s=>s.onchange=()=>run(async()=>{
-    await updateDoc(doc(db,'sis_devices',s.dataset.school),{schoolId:s.value,updatedAt:serverTimestamp()});
-    await audit('ASSIGN_SCHOOL',s.dataset.school,'schoolId='+s.value);await load();
-  }));
-}
+ if(deviceRowsBusy())return;
+ const q=$('devSearch').value.toLowerCase();
+ const list=devices.filter(d=>(d.id+' '+(d.model||'')+' '+schoolName(d.schoolId)+' '+(d.schoolId||'')).toLowerCase().includes(q));
+ $('devRows').innerHTML=list.map(d=>{
+  const s=statuses[d.id],r=activeRun(d.id),on=online(d);
+  const toggle=d.status==='active'?`<button class="danger" data-a="lock" data-id="${esc(d.id)}">Lock</button>`:d.status==='locked'?`<button class="ok" data-a="unlock" data-id="${esc(d.id)}">Unlock</button>`:`<button class="ok" data-a="approve" data-id="${esc(d.id)}">Approve</button>`;
+  const bind=d.pendingUid&&d.pendingUid!==d.ownerUid?`<button class="warn" data-a="bind" data-id="${esc(d.id)}">Bind</button>`:'';
+  const opts=`<option value="">Unassigned</option>`+schools.map(x=>`<option value="${esc(x.id)}" ${x.id===d.schoolId?'selected':''}>${esc(x.name)}</option>`).join('');
+  return`<tr><td data-l="Device"><code>${esc(d.id)}</code></td><td data-l="Model">${esc(d.model||'–')}</td><td data-l="School"><select data-a="assign" data-id="${esc(d.id)}">${opts}</select></td><td data-l="EMIS">${esc(d.schoolId||'–')}</td><td data-l="Approval">${approvalTag(d)}</td><td data-l="Online">${on?tagc('Online','ok'):tagc('Offline','off')}</td><td data-l="Activity">${activityTag(d)}</td><td data-l="Last seen">${esc(hb(d)?new Date(hb(d)).toLocaleString():fmt(d.lastSeen))}</td><td data-l="Accessibility">${on&&s?(s.accessibilityEnabled?tagc('ON','ok'):tagc('OFF','bad')):'–'}</td><td data-l="Current job">${r?`<code>${esc(short(r.id))}</code>`:'–'}</td><td data-l="Actions"><div class="row end">${toggle}${bind}</div></td></tr>`}).join('')||'<tr><td colspan="11">No devices found.</td></tr>'}
+$('devSearch').oninput=renderDevices;
+$('devRows').onclick=e=>{const b=e.target.closest('button[data-a]');if(!b)return;const d=devices.find(x=>x.id===b.dataset.id);if(!d)return;deviceAction(b.dataset.a,d)};
+$('devRows').onchange=e=>{const s=e.target.closest('select[data-a="assign"]');if(!s)return;const d=devices.find(x=>x.id===s.dataset.id);if(d)assign(d,s.value)};
+const deviceAction=guard(async(a,d)=>{
+ const b=writeBatch(db),ref=doc(db,'sis_devices',d.id);
+ if(a==='approve'||a==='unlock'){
+  if(!d.ownerUid)throw new Error('Bind this device first: it has no verified identity yet.');
+  if(!d.schoolId&&!await ask({title:'No school assigned',html:'<p>This device has no school. Approve anyway?</p>'}))return;
+  b.update(ref,{allowed:true,status:'active',updatedAt:serverTimestamp()});b.set(auditRef(),auditData(a==='unlock'?'DEVICE_UNLOCK':'DEVICE_APPROVE',d.id,{schoolId:d.schoolId||''}))}
+ else if(a==='lock'){
+  if(!await ask({title:'Lock device',html:`<p>Lock <code>${esc(d.id)}</code>? A running job on it will be stopped.</p>`,danger:true,okText:'Lock'}))return;
+  b.update(ref,{allowed:false,status:'locked',updatedAt:serverTimestamp()});b.set(auditRef(),auditData('DEVICE_LOCK',d.id,{}))}
+ else if(a==='bind'){
+  if(!await ask({title:'Bind device identity',html:`<p>Bind <code>${esc(d.id)}</code> (${esc(d.model||'')}) to the identity it requested? Only do this if you recognise the tablet. It will need approval again.</p><p class="muted">Requested: <code>${esc(d.pendingUid)}</code></p>`,okText:'Bind'}))return;
+  b.update(ref,{ownerUid:d.pendingUid,allowed:false,status:'pending',updatedAt:serverTimestamp()});b.set(auditRef(),auditData('DEVICE_BIND',d.id,{}))}
+ await b.commit()});
+const assign=guard(async(d,sid)=>{
+ if(activeRun(d.id))throw new Error('A job is running on this device. Stop it before changing the school.');
+ const b=writeBatch(db);b.update(doc(db,'sis_devices',d.id),{schoolId:sid,updatedAt:serverTimestamp()});
+ b.set(auditRef(),auditData(sid?'SCHOOL_ASSIGN':'SCHOOL_UNASSIGN',d.id,{from:d.schoolId||'',to:sid}));await b.commit()});
 
-function renderJobs(){
-  const q=$('jobFilter').value.toLowerCase(),st=$('jobStatusFilter').value;
-  const list=runs.filter(r=>(!st||r.status===st)&&((r.id||'')+' '+(r.schoolId||'')+' '+(r.deviceId||'')+' '+(r.status||'')).toLowerCase().includes(q));
-  $('jobRows').innerHTML=list.map(r=>{
-    const total=Number(r.totalStudents||0),proc=Number(r.processed||0),pct=total>0?Math.min(100,Math.round(proc*100/total)):0;
-    return `<tr>
-      <td><code>${esc(r.id)}</code></td><td>${esc(r.schoolId||'-')}</td><td><code>${esc(r.deviceId||'-')}</code></td>
-      <td>${esc(r.scope||'monthly')}</td><td><span class="tag">${esc(r.status||'-')}</span></td>
-      <td><div class="bar"><i style="width:${pct}%"></i></div> ${pct}%</td>
-      <td>OK:${r.successful??0} FAIL:${r.failed??0} / ${total}</td>
-      <td>${esc(r.updatedAt?.toDate?.().toLocaleString()||'-')}</td>
-    </tr>`;
-  }).join('')||'<tr><td colspan="8">No jobs.</td></tr>';
+/* ---- control panel ---- */
+function cfg(){const t=$('jobTab').value==='sba'?2:1;return{tab:t,term:t===2?Number($('jobTerm').value||0):0,mode:$('jobMode').value,overwrite:$('jobOverwrite').checked}}
+const modeText={first5:'First 5 students',all:'All students',retry:'Retry failed students'};
+function selDevice(){return devices.find(d=>d.id===$('ctlDevice').value)}
+function renderControl(){
+ const sel=$('ctlDevice'),cur=sel.value;
+ const html='<option value="">Select a device…</option>'+devices.map(d=>`<option value="${esc(d.id)}">${esc(d.id)} · ${esc(d.model||'')} · ${esc(schoolName(d.schoolId))}${online(d)?' · online':' · offline'}</option>`).join('');
+ if(sel.dataset.h!==html){sel.innerHTML=html;sel.dataset.h=html;sel.value=cur}
+ $('jobTerm').disabled=$('jobTab').value!=='sba';
+ const c=cfg(),d=selDevice(),s=d&&statuses[d.id]||{};
+ $('ctlCard').innerHTML=d?`<div class="kv"><div><span>Online</span>${online(d)?tagc('Online','ok'):tagc('Offline','off')}</div><div><span>Device ID</span><code>${esc(d.id)}</code></div><div><span>Model</span>${esc(d.model||'–')}</div><div><span>School</span>${esc(schoolName(d.schoolId))}</div><div><span>EMIS code</span>${esc(d.schoolId||'–')}</div><div><span>Approval</span>${approvalTag(d)}</div><div><span>Accessibility service</span>${online(d)?(s.accessibilityEnabled?'ON':'OFF'):'–'}</div><div><span>Application state</span>${activityTag(d)}</div><div><span>Panel tab</span>${s.tab===1?'Monthly Test':s.tab===2?'SBA':'–'}</div><div><span>Panel SBA term</span>${s.tab===2?(TERM[s.term]||'not chosen'):'–'}</div><div><span>Current job ID</span>${s.currentRunId?`<code>${esc(s.currentRunId)}</code>`:'–'}</div><div><span>Last heartbeat</span>${esc(hb(d)?new Date(hb(d)).toLocaleString():'–')}</div><div><span>Last error</span>${esc(s.lastError||'–')}</div><div><span>CSV imported (Monthly / SBA)</span>${esc(s.csvMonthlyCount??'–')} / ${esc(s.csvSbaCount??'–')}</div><div><span>OK / FAIL (panel scope)</span>${esc(s.okCount??'–')} / ${esc(s.failCount??'–')}</div><div><span>Remote live uploads (tablet switch)</span>${s.remoteLiveEnabled?tagc('ON','ok'):tagc('OFF','warn')}</div></div>`:'<p class="muted">Choose a device to see its live state.</p>';
+ const live=c.mode!=='retry'||true;
+ $('jobSummary').innerHTML=`<b>Selected configuration</b><br>Device: ${esc(d?d.id:'–')} · School: ${esc(d?schoolName(d.schoolId):'–')}<br>Tab: ${c.tab===2?'SBA':'Monthly Test'}${c.tab===2?' · Term: '+(c.term?TERM[c.term]:'<b style="color:#b42318">not selected</b>'):''}<br>START: ${modeText[c.mode]} · Overwrite ${c.overwrite?'<b style="color:#b42318">ON</b>':'OFF'}<br>DRY RUN: always all students, saves nothing`;
+ const why=blockReason(d),needTerm=c.tab===2&&!c.term;
+ const run=d&&activeRun(d.id);
+ let startWhy=why||(needTerm?'Select an SBA term.':'')||(run?'A job is already running on this device.':'')||(d&&s.accessibilityEnabled===false?'Accessibility service is OFF on the tablet.':'')||(d&&s.remoteLiveEnabled===false?'Live uploads are switched OFF on the tablet. Ask the tablet owner to enable “Remote live uploads”, then send STATUS.':'');
+ let dryWhy=why||(needTerm?'Select an SBA term.':'')||(run?'A job is already running on this device.':'')||(d&&s.accessibilityEnabled===false?'Accessibility service is OFF on the tablet.':'');
+ $('bStatus').disabled=$('bSync').disabled=!!why;$('bDry').disabled=!!dryWhy;$('bStart').disabled=!!startWhy;$('bStop').disabled=!!why;
+ $('ctlWhy').textContent=!d?'':(why||startWhy||dryWhy||'');
 }
+['ctlDevice','jobTab','jobTerm','jobMode','jobOverwrite'].forEach(i=>$(i).onchange=renderControl);
+function jobParams(kind){
+ const c=cfg();if(c.tab===2&&!(c.term>=1&&c.term<=3))throw new Error('Select an SBA term first.');
+ const dry=kind==='DRY_RUN';
+ return{tab:c.tab,term:c.term,scope:c.tab===2?'sba'+c.term:'',limit:dry?0:(c.mode==='first5'?5:0),onlyFailed:dry?false:c.mode==='retry',dryRun:dry,overwrite:c.overwrite}}
+async function send(d,type,extra,auditDetails){
+ const ref=doc(collection(db,'sis_commands')),id=ref.id,ttl=(type==='START'||type==='DRY_RUN')?180:600;
+ const data={commandId:id,deviceId:d.id,schoolId:d.schoolId,targetUid:d.ownerUid,type,status:'queued',createdAt:serverTimestamp(),updatedAt:serverTimestamp(),expiresAt:Timestamp.fromMillis(Date.now()+ttl*1000),requestedBy:me.uid,...extra};
+ const b=writeBatch(db);b.set(ref,data);b.set(doc(db,'sis_audit','cmd_'+id),auditData('CMD_'+type,d.id,{commandId:id,school:d.schoolId,...auditDetails}));
+ try{await b.commit()}catch(e){if(e.code==='permission-denied')e.message='Permission denied. Check that your computer clock is correct, the device is approved and assigned to an active school.';throw e}
+ notice('Command '+type+' queued ('+short(id)+'). Watch “Live jobs” for the tablet’s real response.');return id}
+const needDevice=()=>{const d=selDevice(),w=blockReason(d);if(w)throw new Error(w);return d};
+$('bStatus').onclick=guard(async()=>{const d=needDevice();await send(d,'STATUS',{},{})});
+$('bSync').onclick=guard(async()=>{const d=needDevice();await send(d,'SYNC',{},{})});
+$('bDry').onclick=guard(async()=>{const d=needDevice(),p=jobParams('DRY_RUN');
+ if(!await ask({title:'Run a DRY RUN',html:`<p>The tablet will walk through <b>every student</b> of <b>${esc(scopeLabel(p))}</b> without saving anything.</p>${sumHtml(d,p)}`,okText:'Start dry run'}))return;
+ await send(d,'DRY_RUN',p,{scope:p.scope,overwrite:p.overwrite})});
+$('bStart').onclick=guard(async()=>{const d=needDevice(),p=jobParams('START'),c=cfg();
+ const phrase='UPLOAD '+(c.tab===2?'SBA '+TERM[c.term].toUpperCase():'MONTHLY');
+ const phrases=[phrase].concat(p.overwrite?['OVERWRITE']:[]);
+ if(!await ask({title:'START LIVE UPLOAD',danger:true,okText:'Start live upload',phrases,html:`<p><b>This saves real marks in the SIS portal.</b></p>${sumHtml(d,p)}${p.overwrite?'<div class="warnbox">Overwrite is ON: existing marks that differ from the CSV will be replaced.</div>':''}<p class="muted">Tip: run a DRY RUN first.</p>`}))return;
+ const extra={...p,liveConfirmed:true};if(p.overwrite)extra.overwriteConfirmed=true;
+ await send(d,'START',extra,{scope:p.scope,limit:p.limit,onlyFailed:p.onlyFailed,overwrite:p.overwrite})});
+$('bStop').onclick=guard(async()=>{const d=needDevice(),r=activeRun(d.id);
+ if(!await ask({title:'STOP',danger:true,okText:'Send STOP',html:`<p>Stop the current job on <code>${esc(d.id)}</code>? Students already saved stay saved; the job will be marked <b>stopped</b>, not completed.</p>`}))return;
+ await send(d,'STOP',r?{runId:r.id}:{},{runId:r?r.id:''})});
+function sumHtml(d,p){return`<div class="summary">Device: <code>${esc(d.id)}</code><br>School: ${esc(schoolName(d.schoolId))} (${esc(d.schoolId)})<br>Scope: ${esc(scopeLabel(p))}<br>Students: ${p.dryRun?'all':p.onlyFailed?'failed only':p.limit?'first '+p.limit:'all'}<br>Overwrite: ${p.overwrite?'ON':'OFF'}</div>`}
 
-function renderAudits(){
-  $('auditRows').innerHTML=audits.map(a=>`<tr><td>${esc(a.createdAt?.toDate?.().toLocaleString()||'-')}</td><td><code>${esc(a.adminUid||'')}</code></td><td>${esc(a.action||'')}</td><td><code>${esc(a.target||'')}</code></td><td>${esc(a.detail||'')}</td></tr>`).join('')||'<tr><td colspan="5">No audit logs.</td></tr>';
-}
+/* ---- confirmation dialog ---- */
+function ask({title,html,phrases=[],okText='Confirm',danger=false}){
+ return new Promise(res=>{const d=$('dlg');
+  d.innerHTML=`<h3>${esc(title)}</h3><div>${html}</div>${phrases.map((p,i)=>`<label class="muted">Type <b>${esc(p)}</b> to continue</label><input data-ph="${i}" autocomplete="off" autocapitalize="characters">`).join('')}<div class="row end"><button class="ghost" id="dlgNo">Cancel</button><button id="dlgYes" class="${danger?'danger':''}" ${phrases.length?'disabled':''}>${esc(okText)}</button></div>`;
+  const yes=$('dlgYes'),check=()=>{yes.disabled=!phrases.every((p,i)=>d.querySelector(`[data-ph="${i}"]`).value.trim().toUpperCase()===p)};
+  d.querySelectorAll('[data-ph]').forEach(i=>i.oninput=check);
+  const end=v=>{d.onclose=null;d.close();res(v)};
+  $('dlgNo').onclick=()=>end(false);yes.onclick=()=>end(true);d.onclose=()=>res(false);d.showModal()})}
+function info(title,html){const d=$('dlg');d.innerHTML=`<h3>${esc(title)}</h3><div>${html}</div><div class="row end"><button class="ghost" id="dlgNo">Close</button></div>`;$('dlgNo').onclick=()=>d.close();d.showModal()}
 
-async function sendCommand(commandType){
-  const devId=$('cmdDevice').value;
-  if(!devId)return alert('Select a device first.');
-  const dev=devices.find(d=>d.id===devId);
-  if(!dev?.schoolId&&commandType!=='STATUS'&&commandType!=='STOP'&&commandType!=='SYNC')return alert('Device is not assigned to a school.');
-  const scope=$('cmdScope').value;
-  const term=scope==='sba1'?1:scope==='sba2'?2:scope==='sba3'?3:0;
-  const mode=$('cmdMode').value;
-  const limit=mode==='5'?5:0;
-  const onlyFailed=mode==='failed';
-  const overwrite=$('cmdOverwrite').checked;
-  const dryRun=commandType==='DRY_RUN';
-  if(commandType==='START'&&!confirm(`Dispatch LIVE START to ${devId} (scope=${scope||'monthly'}, term=${term}, overwrite=${overwrite})?`))return;
-  const commandId='cmd_'+Date.now()+'_'+Math.random().toString(36).slice(2,8);
-  await setDoc(doc(db,'sis_commands',commandId),{
-    commandId,deviceId:devId,schoolId:dev.schoolId||'',commandType,scope,term,limit,onlyFailed,dryRun,overwrite,
-    status:'queued',requestedBy:auth.currentUser.uid,
-    createdAt:serverTimestamp(),updatedAt:serverTimestamp(),
-    expiresAt:Timestamp.fromDate(new Date(Date.now()+10*60_000))
-  });
-  await audit('CMD_'+commandType,devId,`scope=${scope||'monthly'} mode=${mode} overwrite=${overwrite}`);
-  notice(`Queued ${commandType} (${commandId}) for ${devId}`);
-}
+/* ---- live monitoring ---- */
+function runCard(r,stopBtn){
+ const total=r.total||0,proc=r.processed||0,pend=Math.max(total-proc,0),pct=Math.max(0,Math.min(100,Number(r.progress)||0));
+ const stale=(r.status==='starting'||r.status==='running')&&Date.now()-ms(r.updatedAt)>STALE_RUN_MS;
+ const st={starting:['Starting','info'],running:['Running','info'],completed:['Completed','ok'],stopped:['Stopped','warn'],failed:['Failed','bad'],interrupted:['Interrupted','bad']}[r.status]||[r.status,'off'];
+ return`<div class="job"><div class="row" style="justify-content:space-between"><div><b>${esc(scopeLabel(r))}</b> · ${r.dryRun?tagc('DRY RUN','info'):tagc('LIVE','warn')} ${tagc(st[0],st[1])} ${stale?tagc('No update for '+Math.round((Date.now()-ms(r.updatedAt))/1000)+'s','bad'):''}</div>${stopBtn?`<div class="row"><button class="danger" data-stop="${esc(r.id)}">STOP</button>${stale?`<button class="ghost" data-int="${esc(r.id)}">Mark interrupted</button>`:''}</div>`:''}</div>
+ <div class="bar ${r.dryRun?'dry':''}" style="margin:10px 0"><i style="width:${pct}%"></i></div>
+ <div class="kv"><div><span>Job ID</span><code>${esc(r.id)}</code></div><div><span>Device</span><code>${esc(r.deviceId)}</code></div><div><span>School</span>${esc(schoolName(r.schoolId))}</div><div><span>Total</span>${total}</div><div><span>Processed</span>${proc} (${pct}%)</div><div><span>Successful</span>${r.okCount||0}</div><div><span>Failed</span>${r.failCount||0}</div><div><span>Skipped</span>${r.skipCount||0}</div><div><span>Pending</span>${pend}</div><div><span>Started</span>${esc(fmt(r.createdAt))}</div><div><span>Last updated</span>${esc(fmt(r.updatedAt))}</div></div>
+ ${r.error?`<div class="warnbox">Error: ${esc(r.error)}</div>`:''}${failHtml(r)}</div>`}
+function failHtml(r){const f=r.failReasons||{},k=Object.keys(f);if(!k.length)return'';return`<p class="muted" style="margin:8px 0 2px">Failure reasons</p><div>${k.map(c=>`${tagc((REASON[c]||c)+': '+f[c],'bad')} `).join('')}</div>${(r.failedRows||[]).length?`<p class="muted">CSV row positions that failed: ${esc((r.failedRows||[]).join(', '))}</p>`:''}`}
+function renderLive(){
+ const act=runs.filter(r=>r.status==='starting'||r.status==='running'),rec=runs.filter(r=>!(r.status==='starting'||r.status==='running')).slice(0,3);
+ $('liveJobs').innerHTML=(act.map(r=>runCard(r,true)).join('')||'<p class="muted">No job is running right now.</p>')+(rec.length?'<h3>Most recent finished</h3>'+rec.map(r=>runCard(r,false)).join(''):'');
+ const cs={queued:'info',accepted:'info',running:'info',completed:'ok',stopped:'warn',failed:'bad',rejected:'bad',expired:'off'};
+ $('cmdRows').innerHTML=commands.slice(0,40).map(c=>`<tr><td data-l="Command"><code>${esc(short(c.id))}</code></td><td data-l="Type">${esc(c.type)}${c.type==='START'||c.type==='DRY_RUN'?' · '+esc(c.tab===2?'SBA '+(TERM[c.term]||''):'Monthly'):''}</td><td data-l="Device"><code>${esc(c.deviceId)}</code></td><td data-l="Status">${tagc(c.status,cs[c.status]||'off')}</td><td data-l="Created">${esc(fmt(c.createdAt))}</td><td data-l="Result">${esc(c.errorMessage||(c.result?Object.entries(c.result).map(([k,v])=>k+'='+v).join(' '):'–'))}</td></tr>`).join('')||'<tr><td colspan="6">No commands yet.</td></tr>'}
+$('liveJobs').onclick=guard(async e=>{
+ const s=e.target.closest('[data-stop]'),i=e.target.closest('[data-int]');
+ if(s){const r=runs.find(x=>x.id===s.dataset.stop),d=devices.find(x=>x.id===r.deviceId);if(!d)return;
+  if(!await ask({title:'STOP job',danger:true,okText:'Send STOP',html:`<p>Stop job <code>${esc(short(r.id))}</code> on <code>${esc(d.id)}</code>?</p>`}))return;
+  const w=blockReason(d);if(w)throw new Error(w);await send(d,'STOP',{runId:r.id},{runId:r.id})}
+ if(i){const r=runs.find(x=>x.id===i.dataset.int);
+  if(!await ask({title:'Mark as interrupted',okText:'Mark interrupted',html:'<p>The tablet has been silent. This only labels the record; it does not stop anything on the tablet.</p>'}))return;
+  const b=writeBatch(db);b.update(doc(db,'sis_runs',r.id),{status:'interrupted',updatedAt:serverTimestamp(),finishedAt:serverTimestamp(),error:'Marked interrupted by an administrator: no updates from the tablet'});b.set(auditRef(),auditData('RUN_MARK_INTERRUPTED',r.id,{}));await b.commit()}});
 
-$('btnStatus').onclick=()=>run(()=>sendCommand('STATUS'));
-$('btnSync').onclick=()=>run(()=>sendCommand('SYNC'));
-$('btnDry').onclick=()=>run(()=>sendCommand('DRY_RUN'));
-$('btnStart').onclick=()=>run(()=>sendCommand('START'));
-$('btnStop').onclick=()=>run(()=>sendCommand('STOP'));
-$('search').oninput=renderDevices;$('refresh').onclick=()=>run(load);
-$('jobFilter').oninput=renderJobs;$('jobStatusFilter').onchange=renderJobs;
-$('addSchool').onclick=()=>run(async()=>{
-  const name=$('schoolName').value.trim(),code=$('schoolCode').value.trim();
-  if(!name||!code||code.includes('/'))return alert('Enter school name and valid EMIS code.');
-  await setDoc(doc(db,'sis_schools',code),{name,code,active:true,createdAt:serverTimestamp()});
-  await audit('ADD_SCHOOL',code,name);$('schoolName').value='';$('schoolCode').value='';await load();
-});
-$('saveConfig').onclick=()=>run(async()=>{
-  await setDoc(doc(db,'sis_config','app'),{licenseRequired:$('licenseRequired').checked,updatedAt:serverTimestamp()},{merge:true});
-  await audit('CONFIG','sis_config/app','licenseRequired='+$('licenseRequired').checked);
-  $('configMsg').textContent=' Saved';
-});
+/* ---- history ---- */
+const STATUSES=['starting','running','completed','stopped','failed','interrupted'];
+function fillSel(id,vals,labelFn){const s=$(id),cur=s.value,h=s.options[0].outerHTML+vals.map(v=>`<option value="${esc(v)}">${esc(labelFn?labelFn(v):v)}</option>`).join('');if(s.dataset.h!==h){s.innerHTML=h;s.dataset.h=h;s.value=cur}}
+function renderHistory(){
+ fillSel('hStatus',STATUSES);fillSel('hSchool',schools.map(s=>s.id),schoolName);fillSel('hDevice',devices.map(d=>d.id));
+ const q=$('hSearch').value.toLowerCase(),st=$('hStatus').value,sc=$('hSchool').value,dv=$('hDevice').value,f=$('hFrom').value?new Date($('hFrom').value+'T00:00:00').getTime():0,t=$('hTo').value?new Date($('hTo').value+'T23:59:59').getTime():Infinity;
+ const list=runs.filter(r=>(!st||r.status===st)&&(!sc||r.schoolId===sc)&&(!dv||r.deviceId===dv)&&(ms(r.createdAt)>=f&&ms(r.createdAt)<=t)&&(!q||(r.id+' '+r.deviceId+' '+schoolName(r.schoolId)).toLowerCase().includes(q)));
+ $('hRows').innerHTML=list.map(r=>`<tr><td data-l="Job"><code>${esc(short(r.id))}</code></td><td data-l="School">${esc(schoolName(r.schoolId))}</td><td data-l="Device"><code>${esc(r.deviceId)}</code></td><td data-l="Scope">${esc(scopeLabel(r))}</td><td data-l="Mode">${r.dryRun?'Dry run':'Live'}</td><td data-l="Status">${tagc(r.status,{completed:'ok',failed:'bad',interrupted:'bad',stopped:'warn'}[r.status]||'info')}</td><td data-l="Result">${r.okCount||0} ok · ${r.failCount||0} failed · ${r.skipCount||0} skipped / ${r.total||0}</td><td data-l="Started">${esc(fmt(r.createdAt))}</td><td><button class="ghost" data-d="${esc(r.id)}">Details</button></td></tr>`).join('')||'<tr><td colspan="9">No jobs match.</td></tr>'}
+['hSearch','hStatus','hSchool','hDevice','hFrom','hTo'].forEach(i=>$(i).oninput=$(i).onchange=renderHistory);
+$('hRows').onclick=e=>{const b=e.target.closest('[data-d]');if(!b)return;const r=runs.find(x=>x.id===b.dataset.d),c=commands.find(x=>x.id===b.dataset.d)||{};
+ info('Job '+short(r.id),`<div class="kv"><div><span>Job / command ID</span><code>${esc(r.id)}</code></div><div><span>Status</span>${esc(r.status)}</div><div><span>Device</span><code>${esc(r.deviceId)}</code></div><div><span>School</span>${esc(schoolName(r.schoolId))} (${esc(r.schoolId)})</div><div><span>Scope</span>${esc(scopeLabel(r))}</div><div><span>Mode</span>${r.dryRun?'Dry run':'Live'} · limit ${r.limit||'all'} · retry failed ${r.onlyFailed?'yes':'no'} · overwrite ${r.overwrite?'ON':'OFF'}</div><div><span>Requested by (admin UID)</span><code>${esc(c.requestedBy||'–')}</code></div><div><span>Queued</span>${esc(fmt(c.createdAt))}</div><div><span>Accepted</span>${esc(fmt(c.acceptedAt))}</div><div><span>Started</span>${esc(fmt(r.createdAt))}</div><div><span>Finished</span>${esc(fmt(r.finishedAt))}</div><div><span>Total / processed</span>${r.total||0} / ${r.processed||0}</div></div>${r.error?`<div class="warnbox">Error: ${esc(r.error)}</div>`:''}${c.errorMessage&&c.errorMessage!==r.error?`<div class="warnbox">Command: ${esc(c.errorMessage)}</div>`:''}${failHtml(r)||'<p class="muted">No failures recorded.</p>'}<p class="muted">Only counts and CSV row positions are stored: no student names, numbers or marks.</p>`)};
+
+/* ---- audit ---- */
+function renderAudit(){
+ const acts=[...new Set(audits.map(a=>a.action))].sort();fillSel('aAction',acts);
+ const q=$('aSearch').value.toLowerCase(),ac=$('aAction').value;
+ $('aRows').innerHTML=audits.filter(a=>(!ac||a.action===ac)&&(!q||(a.target+' '+JSON.stringify(a.details||{})+' '+(a.actorEmail||'')+' '+a.actorUid).toLowerCase().includes(q))).map(a=>`<tr><td data-l="Time">${esc(fmt(a.at))}</td><td data-l="Admin">${esc(a.actorEmail||'')}<br><code>${esc(a.actorUid)}</code></td><td data-l="Action">${tagc(a.action,'info')}</td><td data-l="Target"><code>${esc(a.target||'')}</code></td><td data-l="Details"><code>${esc(JSON.stringify(a.details||{}))}</code></td></tr>`).join('')||'<tr><td colspan="5">No entries.</td></tr>'}
+$('aSearch').oninput=renderAudit;$('aAction').onchange=renderAudit;
+
+/* ---- schools & licensing ---- */
+function renderSchools(){
+ $('schoolRows').innerHTML=schools.map(s=>`<tr><td data-l="School">${esc(s.name)}</td><td data-l="Code">${esc(s.code||s.id)}</td><td data-l="Devices">${devices.filter(d=>d.schoolId===s.id).length}</td><td data-l="Active">${s.active===true?tagc('Active','ok'):tagc('Inactive','off')}</td><td data-l="Action"><div class="row end"><button class="ghost" data-t="${esc(s.id)}">${s.active===true?'Deactivate':'Activate'}</button><button class="danger" data-x="${esc(s.id)}">Delete</button></div></td></tr>`).join('')||'<tr><td colspan="5">No schools registered.</td></tr>'}
+$('schoolRows').onclick=guard(async e=>{
+ const t=e.target.closest('[data-t]'),x=e.target.closest('[data-x]');
+ if(t){const s=school(t.dataset.t),b=writeBatch(db);b.update(doc(db,'sis_schools',s.id),{active:!(s.active===true),updatedAt:serverTimestamp()});b.set(auditRef(),auditData('SCHOOL_ACTIVE_CHANGE',s.id,{active:!(s.active===true)}));await b.commit()}
+ if(x){const s=school(x.dataset.x);if(devices.some(d=>d.schoolId===s.id))throw new Error('This school has assigned devices. Unassign them first.');
+  if(!await ask({title:'Delete school',danger:true,okText:'Delete',html:`<p>Permanently delete <b>${esc(s.name)}</b>?</p>`}))return;
+  const b=writeBatch(db);b.delete(doc(db,'sis_schools',s.id));b.set(auditRef(),auditData('SCHOOL_DELETE',s.id,{name:s.name}));await b.commit()}});
+$('addSchool').onclick=guard(async()=>{const name=$('schoolName').value.trim(),code=$('schoolCode').value.trim();
+ if(!name||!code||code.includes('/'))throw new Error('Enter a school name and a valid code.');if(school(code))throw new Error('School code already exists.');
+ const b=writeBatch(db);b.set(doc(db,'sis_schools',code),{name,code,active:true,createdAt:serverTimestamp(),updatedAt:serverTimestamp()});b.set(auditRef(),auditData('SCHOOL_CREATE',code,{name}));await b.commit();$('schoolName').value=$('schoolCode').value=''});
+$('saveConfig').onclick=guard(async()=>{const v=$('licenseRequired').checked,b=writeBatch(db);
+ b.set(doc(db,'sis_config','app'),{licenseRequired:v,updatedAt:serverTimestamp(),updatedBy:me.uid},{merge:true});b.set(auditRef(),auditData('CONFIG_CHANGE','sis_config/app',{licenseRequired:v}));await b.commit();notice('Saved.')});
+
+/* ---- navigation ---- */
+const TABS=[['overview','Overview'],['devices','Devices'],['control','Remote control'],['live','Live jobs'],['history','History'],['audit','Audit logs'],['schools','Schools & licensing']];
+$('nav').innerHTML=TABS.map(([k,l])=>`<button data-k="${k}">${l}</button>`).join('');
+function show(k){tab=k;TABS.forEach(([x])=>$('s-'+x).classList.toggle('hide',x!==k));$('nav').querySelectorAll('button').forEach(b=>b.classList.toggle('on',b.dataset.k===k));renderAll()}
+$('nav').onclick=e=>{const b=e.target.closest('button[data-k]');if(b)show(b.dataset.k)};
+show('overview');
 </script></body></html>
