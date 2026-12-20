@@ -81,7 +81,14 @@ code{font-size:12px;word-break:break-all}
 <div class="row" style="margin-top:12px">
  <button id="bStatus" class="ghost">STATUS</button><button id="bSync" class="ghost">SYNC</button>
  <button id="bDry" class="warn">DRY RUN</button><button id="bStart" class="ok">START</button><button id="bStop" class="danger">STOP</button>
-</div><p class="muted" id="ctlWhy"></p></div></section>
+</div><p class="muted" id="ctlWhy"></p></div>
+<div class="card"><h3>Send student CSV to the tablet</h3>
+<p class="muted">The file travels through Firebase only until the tablet imports it; then it is erased from the server. This page shows counts only, never student names.</p>
+<div class="row"><select id="csvKind"><option value="monthly">Monthly Test CSV</option><option value="sba">SBA CSV</option></select><input id="csvFile" type="file" accept=".csv,text/csv"></div>
+<div class="summary" id="csvInfo" style="margin-top:10px">No file chosen.</div>
+<div class="row" style="margin-top:10px"><button id="bCsv" class="ok" disabled>Send to tablet</button></div>
+<h3 style="margin-top:14px">Recent CSV transfers</h3>
+<div class="scroll"><table class="rt"><thead><tr><th>Time</th><th>Device</th><th>Kind</th><th>Students</th><th>Status</th><th>Result</th></tr></thead><tbody id="csvRows"></tbody></table></div></div></section>
 
 <section id="s-live" class="hide"><div class="card"><h2>Live job monitoring</h2><div id="liveJobs"></div></div>
 <div class="card"><h3>Recent commands</h3><div class="scroll"><table class="rt"><thead><tr><th>Command</th><th>Type</th><th>Device</th><th>Status</th><th>Created</th><th>Result / error</th></tr></thead><tbody id="cmdRows"></tbody></table></div></div></section>
@@ -122,6 +129,7 @@ const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&
 const ONLINE_MS=150000,STALE_RUN_MS=90000;
 const TERM=['','Term 1','Term 2','Final Term'];
 const REASON={NAME_MISMATCH:'Student name on SIS differs from CSV',FORMB_MISMATCH:'Form-B on SIS differs from CSV',STUDENT_NOT_FOUND:'Student not found in SIS search',INVALID_MARK:'Invalid or out-of-range mark',OVERWRITE_BLOCKED:'Existing value, Overwrite is OFF',TERM_NOT_OPEN:'Term not open in SIS',SEARCH_FAILED:'SIS search screen problem',SCREEN_NAVIGATION:'SIS screen navigation problem',SIS_REJECTED:'SIS rejected the save',OUTCOME_UNKNOWN:'Outcome unknown after save (verify manually)',SAFETY_STOP:'Safety stop',FAILED_OTHER:'Other failure'};
+let csvText='',csvMeta=null,transfers=[];
 let me=null,schools=[],devices=[],statuses={},runs=[],commands=[],audits=[],config={},unsubs=[],sweepTried=new Set(),raf=0,tab='overview';
 
 const notice=s=>{$('notice').textContent=s||''};
@@ -163,9 +171,11 @@ function subscribe(){
  on(query(collection(db,'sis_runs'),orderBy('updatedAt','desc'),limit(300)),s=>runs=s.docs.map(d=>({...d.data(),id:d.id})),'runs');
  on(query(collection(db,'sis_commands'),orderBy('createdAt','desc'),limit(300)),s=>{commands=s.docs.map(d=>({...d.data(),id:d.id}));sweep()},'commands');
  on(query(collection(db,'sis_audit'),orderBy('at','desc'),limit(300)),s=>audits=s.docs.map(d=>({...d.data(),id:d.id})),'audit');
+ on(query(collection(db,'sis_csv_transfers'),orderBy('createdAt','desc'),limit(20)),s=>{transfers=s.docs.map(d=>({...d.data(),id:d.id}));sweepCsv()},'csv');
  on(doc(db,'sis_config','app'),s=>{config=s.data()||{};$('licenseRequired').checked=config.licenseRequired===true},'config');
 }
 function sweep(){for(const c of commands){if(c.status==='queued'&&ms(c.expiresAt)&&ms(c.expiresAt)<Date.now()-3000&&!sweepTried.has(c.id)){sweepTried.add(c.id);updateDoc(doc(db,'sis_commands',c.id),{status:'expired',updatedAt:serverTimestamp(),completedAt:serverTimestamp(),errorMessage:'Expired before the tablet accepted it'}).catch(()=>{})}}}
+function sweepCsv(){for(const t of transfers){if(t.status==='queued'&&ms(t.expiresAt)&&ms(t.expiresAt)<Date.now()-3000&&!sweepTried.has('csv'+t.id)){sweepTried.add('csv'+t.id);updateDoc(doc(db,'sis_csv_transfers',t.id),{status:'expired',content:'',updatedAt:serverTimestamp(),completedAt:serverTimestamp(),errorMessage:'Expired before the tablet imported it'}).catch(()=>{})}}}
 const dirty=()=>{if(!raf)raf=requestAnimationFrame(()=>{raf=0;renderAll()})};
 setInterval(()=>{if(me)dirty()},15000);
 
@@ -241,6 +251,7 @@ function renderControl(){
  let dryWhy=why||(needTerm?'Select an SBA term.':'')||(run?'A job is already running on this device.':'')||(d&&s.accessibilityEnabled===false?'Accessibility service is OFF on the tablet.':'');
  $('bStatus').disabled=$('bSync').disabled=!!why;$('bDry').disabled=!!dryWhy;$('bStart').disabled=!!startWhy;$('bStop').disabled=!!why;
  $('ctlWhy').textContent=!d?'':(why||startWhy||dryWhy||'');
+ renderCsv(d,why);
 }
 ['ctlDevice','jobTab','jobTerm','jobMode','jobOverwrite'].forEach(i=>$(i).onchange=renderControl);
 function jobParams(kind){
@@ -269,6 +280,46 @@ $('bStop').onclick=guard(async()=>{const d=needDevice(),r=activeRun(d.id);
  if(!await ask({title:'STOP',danger:true,okText:'Send STOP',html:`<p>Stop the current job on <code>${esc(d.id)}</code>? Students already saved stay saved; the job will be marked <b>stopped</b>, not completed.</p>`}))return;
  await send(d,'STOP',r?{runId:r.id}:{},{runId:r?r.id:''})});
 function sumHtml(d,p){return`<div class="summary">Device: <code>${esc(d.id)}</code><br>School: ${esc(schoolName(d.schoolId))} (${esc(d.schoolId)})<br>Scope: ${esc(scopeLabel(p))}<br>Students: ${p.dryRun?'all':p.onlyFailed?'failed only':p.limit?'first '+p.limit:'all'}<br>Overwrite: ${p.overwrite?'ON':'OFF'}</div>`}
+
+/* ---- student CSV transfer ---- */
+const CSV_MAX=250000;
+function csvStats(text){
+ let rows=0,cols=0,cur=0,any=false,q=false,first=true;
+ const endRow=()=>{if(any){rows++;if(first){cols=cur+1;first=false}}cur=0;any=false};
+ for(let i=0;i<text.length;i++){const ch=text[i];
+  if(q){if(ch==='"'){if(text[i+1]==='"')i++;else q=false}else any=true}
+  else if(ch==='"'){q=true}
+  else if(ch===','){cur++}
+  else if(ch==='\n'){endRow()}
+  else if(ch!=='\r'){if(ch.trim()!=='')any=true}}
+ endRow();
+ return{students:Math.max(rows-1,0),cols}}
+$('csvFile').onchange=async()=>{
+ csvText='';csvMeta=null;const f=$('csvFile').files[0];
+ if(f){try{
+   const t=(await f.text()).replace(/^\uFEFF/,'');const st=csvStats(t);
+   const bytes=new Blob([t]).size;const why=t.length>CSV_MAX?'File is too large (max 250,000 characters).':st.students<1?'No student rows found.':st.students>3000?'Too many rows.':st.cols<8?'Needs at least 8 columns (roll, name, father, Form-B, section, ...).':'';
+   csvMeta={name:f.name,students:st.students,cols:st.cols,bytes,why};if(!why)csvText=t}
+  catch(e){csvMeta={name:f.name,students:0,cols:0,bytes:0,why:'Could not read the file.'}}}
+ dirty()};
+$('csvKind').onchange=()=>dirty();
+function renderCsv(d,why){
+ const m=csvMeta;
+ $('csvInfo').innerHTML=!m?'No file chosen.':`<b>${esc(m.name)}</b><br>${m.students} students · ${m.cols} columns · ${Math.round(m.bytes/1024)} KB${m.why?`<br><b style="color:#b42318">${esc(m.why)}</b>`:''}`;
+ const run=d&&activeRun(d.id);
+ $('bCsv').disabled=!(d&&!why&&!run&&m&&!m.why&&csvText);
+ const cs={queued:'info',imported:'ok',failed:'bad',rejected:'bad',expired:'off'};
+ $('csvRows').innerHTML=transfers.map(t=>`<tr><td data-l="Time">${esc(fmt(t.createdAt))}</td><td data-l="Device"><code>${esc(t.deviceId)}</code></td><td data-l="Kind">${t.kind==='sba'?'SBA':'Monthly Test'}</td><td data-l="Students">${esc(t.rows)}</td><td data-l="Status">${tagc(t.status,cs[t.status]||'off')}</td><td data-l="Result">${esc(t.errorMessage||(t.result?(t.result.students+' imported'):'–'))}</td></tr>`).join('')||'<tr><td colspan="6">No transfers yet.</td></tr>'}
+$('bCsv').onclick=guard(async()=>{
+ const d=needDevice();if(!csvMeta||csvMeta.why||!csvText)throw new Error('Choose a valid CSV first.');
+ if(activeRun(d.id))throw new Error('A job is running on this device.');
+ const kind=$('csvKind').value,label=kind==='sba'?'SBA':'Monthly Test';
+ if(!await ask({title:'Send CSV to tablet',okText:'Send CSV',html:`<p>Send <b>${esc(csvMeta.name)}</b> (${csvMeta.students} students) as the <b>${label}</b> file?</p><div class="summary">Device: <code>${esc(d.id)}</code><br>School: ${esc(schoolName(d.schoolId))} (${esc(d.schoolId)})</div><div class="warnbox">This replaces the ${label} CSV already on the tablet. Saved progress for the same Form-B numbers is kept. The file is erased from Firebase once the tablet imports it.</div>`}))return;
+ const ref=doc(collection(db,'sis_csv_transfers')),id=ref.id;
+ const data={transferId:id,deviceId:d.id,schoolId:d.schoolId,targetUid:d.ownerUid,kind,content:csvText,rows:csvMeta.students,bytes:csvMeta.bytes,status:'queued',createdAt:serverTimestamp(),updatedAt:serverTimestamp(),expiresAt:Timestamp.fromMillis(Date.now()+600000),requestedBy:me.uid};
+ const b=writeBatch(db);b.set(ref,data);b.set(doc(db,'sis_audit','csv_'+id),auditData('CSV_UPLOAD',d.id,{transferId:id,kind,students:csvMeta.students,bytes:csvMeta.bytes}));
+ try{await b.commit()}catch(e){if(e.code==='permission-denied')e.message='Permission denied. Check your computer clock, and that the device is approved and assigned to an active school.';throw e}
+ csvText='';csvMeta=null;$('csvFile').value='';notice('CSV queued for the tablet. Its status appears in “Recent CSV transfers”.');dirty()});
 
 /* ---- confirmation dialog ---- */
 function ask({title,html,phrases=[],okText='Confirm',danger=false}){
