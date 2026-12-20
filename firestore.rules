@@ -363,6 +363,79 @@ service cloud.firestore {
       }
     }
 
+    // ------------------------------------------------------------------ CSV transfers
+    // Student CSV text passes through Firestore only until the target tablet imports it.
+    // The tablet's finishing write (imported / failed / rejected) MUST blank `content`, so the
+    // student data no longer exists on the server afterwards; only a small receipt remains.
+    match /sis_csv_transfers/{transferId} {
+      allow get, list: if isAdmin() || (signedIn() && resource.data.targetUid == request.auth.uid);
+      allow create: if csvCreateOk(transferId);
+      allow update: if csvDeviceFinish() || csvAdminExpire();
+      allow delete: if false;
+
+      function csvCreateOk(transferId) {
+        let c = request.resource.data;
+        let dev = get(/databases/$(database)/documents/sis_devices/$(c.deviceId)).data;
+        let school = get(/databases/$(database)/documents/sis_schools/$(c.schoolId)).data;
+        return isAdmin()
+          && c.keys().hasOnly(['transferId', 'deviceId', 'schoolId', 'targetUid', 'kind', 'content', 'rows', 'bytes',
+                               'status', 'createdAt', 'updatedAt', 'expiresAt', 'requestedBy'])
+          && c.keys().hasAll(['transferId', 'deviceId', 'schoolId', 'targetUid', 'kind', 'content', 'rows', 'bytes',
+                              'status', 'createdAt', 'updatedAt', 'expiresAt', 'requestedBy'])
+          && c.transferId == transferId
+          && c.status == 'queued'
+          && c.requestedBy == request.auth.uid
+          && c.createdAt == request.time
+          && c.updatedAt == request.time
+          && c.kind in ['monthly', 'sba']
+          && c.content is string && c.content.size() > 0 && c.content.size() <= 250000
+          && c.rows is int && c.rows >= 1 && c.rows <= 3000
+          && c.bytes is int && c.bytes > 0 && c.bytes <= 1000000
+          && c.expiresAt is timestamp
+          && c.expiresAt > request.time
+          && c.expiresAt <= request.time + duration.value(15, 'm')
+          && dev.get('allowed', false) == true
+          && dev.get('status', '') == 'active'
+          && dev.get('ownerUid', '') != ''
+          && dev.ownerUid == c.targetUid
+          && dev.get('schoolId', '') != ''
+          && dev.schoolId == c.schoolId
+          && (!('expiry' in dev) || dev.expiry > request.time)
+          && school.get('active', false) == true
+          && existsAfter(/databases/$(database)/documents/sis_audit/$('csv_' + transferId));
+      }
+
+      // The tablet finishes the transfer exactly once (queued -> imported | failed | rejected | expired).
+      function csvDeviceFinish() {
+        let o = resource.data;
+        let n = request.resource.data;
+        return signedIn()
+          && o.targetUid == request.auth.uid
+          && o.status == 'queued'
+          && n.diff(o).affectedKeys().hasOnly(['status', 'updatedAt', 'completedAt', 'content', 'result', 'errorMessage'])
+          && n.status in ['imported', 'failed', 'rejected', 'expired']
+          && n.content == ''
+          && n.updatedAt == request.time
+          && n.completedAt == request.time
+          && (n.status != 'imported' || request.time < o.expiresAt)
+          && (n.status != 'expired' || request.time >= o.expiresAt)
+          && (!('errorMessage' in n) || shortString(n.errorMessage, 500))
+          && (!('result' in n) || (n.result is map && n.result.size() <= 10));
+      }
+
+      // The dashboard may only retire (and wipe) a transfer that was never imported.
+      function csvAdminExpire() {
+        return isAdmin()
+          && resource.data.status == 'queued'
+          && request.resource.data.status == 'expired'
+          && request.time >= resource.data.expiresAt
+          && request.resource.data.content == ''
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt', 'completedAt', 'content', 'errorMessage'])
+          && request.resource.data.updatedAt == request.time
+          && request.resource.data.completedAt == request.time;
+      }
+    }
+
     // ------------------------------------------------------------------ audit log (append only)
     match /sis_audit/{auditId} {
       allow read: if isAdmin();
@@ -374,7 +447,7 @@ service cloud.firestore {
         && request.resource.data.action in ['LOGIN', 'DEVICE_APPROVE', 'DEVICE_LOCK', 'DEVICE_UNLOCK', 'DEVICE_BIND',
                                             'SCHOOL_CREATE', 'SCHOOL_DELETE', 'SCHOOL_ACTIVE_CHANGE',
                                             'SCHOOL_ASSIGN', 'SCHOOL_UNASSIGN', 'CONFIG_CHANGE',
-                                            'CMD_STATUS', 'CMD_SYNC', 'CMD_DRY_RUN', 'CMD_START', 'CMD_STOP',
+                                            'CMD_STATUS', 'CMD_SYNC', 'CMD_DRY_RUN', 'CMD_START', 'CMD_STOP', 'CSV_UPLOAD',
                                             'RUN_MARK_INTERRUPTED']
         && shortString(request.resource.data.get('target', ''), 120)
         && shortString(request.resource.data.get('actorEmail', ''), 160)
