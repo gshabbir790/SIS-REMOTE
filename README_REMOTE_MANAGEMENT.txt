@@ -1,1 +1,2 @@
-SIS Assistant remote device management starter integration. Read REMOTE_MANAGEMENT_SETUP.md before deployment. Admin panel: admin/sis-admin.html. Kotlin gate: DeviceLicense.kt. This is a pilot integration; remote upload dispatch is not yet implemented.
+SIS Assistant remote management. Read REMOTE_MANAGEMENT_SETUP.md before deploying.
+Dashboard: docs/admin/sis-admin.html. Rules: firestore.rules. Android agent: RemoteAgent.kt.

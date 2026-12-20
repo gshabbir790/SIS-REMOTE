@@ -1,0 +1,389 @@
+rules_version = '2';
+
+// SIS Assistant – Central Control
+// Security boundary for the Android tablets and the admin dashboard.
+//
+// Identity model
+//   * Admins     : signed-in, NON-anonymous Firebase users whose UID has an active
+//                  document in sis_admins/{uid}. That document can only be created in the
+//                  Firebase Console (or Admin SDK); no client can write it.
+//   * Tablets    : anonymous Firebase Auth users. A tablet is bound to ONE auth UID via
+//                  sis_devices/{androidId}.ownerUid. The Android ID alone is never trusted.
+//
+// Command lifecycle (enforced below):
+//   queued -> accepted -> running -> completed | failed | stopped
+//   queued -> rejected | expired        accepted -> rejected | completed | failed
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ------------------------------------------------------------------ helpers
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function isAdmin() {
+      return signedIn()
+        && request.auth.token.firebase.sign_in_provider != 'anonymous'
+        && exists(/databases/$(database)/documents/sis_admins/$(request.auth.uid))
+        && get(/databases/$(database)/documents/sis_admins/$(request.auth.uid)).data.get('active', false) == true;
+    }
+
+    function deviceRef(id) {
+      return /databases/$(database)/documents/sis_devices/$(id);
+    }
+
+    function ownsDevice(id) {
+      return signedIn()
+        && exists(deviceRef(id))
+        && get(deviceRef(id)).data.get('ownerUid', '') == request.auth.uid;
+    }
+
+    function shortString(v, max) {
+      return v is string && v.size() <= max;
+    }
+
+    function nonNegInt(v) {
+      return v is int && v >= 0 && v <= 1000000;
+    }
+
+    // ------------------------------------------------------------------ admins
+    match /sis_admins/{uid} {
+      allow get: if signedIn() && request.auth.uid == uid;
+      allow list, create, update, delete: if false;
+    }
+
+    // ------------------------------------------------------------------ config
+    match /sis_config/{id} {
+      allow get: if signedIn();
+      allow list: if isAdmin();
+      allow create, update: if isAdmin()
+        && request.resource.data.keys().hasOnly(['licenseRequired', 'updatedAt', 'updatedBy'])
+        && request.resource.data.licenseRequired is bool;
+      allow delete: if false;
+    }
+
+    // ------------------------------------------------------------------ schools
+    match /sis_schools/{id} {
+      allow read: if isAdmin();
+      allow create: if isAdmin()
+        && request.resource.data.keys().hasOnly(['name', 'code', 'active', 'createdAt', 'updatedAt'])
+        && shortString(request.resource.data.name, 120)
+        && request.resource.data.code == id
+        && request.resource.data.active is bool;
+      allow update: if isAdmin()
+        && request.resource.data.keys().hasOnly(['name', 'code', 'active', 'createdAt', 'updatedAt'])
+        && request.resource.data.code == resource.data.code
+        && request.resource.data.active is bool;
+      allow delete: if isAdmin();
+    }
+
+    // ------------------------------------------------------------------ devices
+    match /sis_devices/{deviceId} {
+
+      // A tablet may read its own record; a missing record may be probed so the tablet can
+      // register itself. Nobody but an admin can list.
+      allow get: if isAdmin()
+        || resource == null
+        || (signedIn() && (resource.data.get('ownerUid', '') == request.auth.uid
+                           || resource.data.get('pendingUid', '') == request.auth.uid));
+      allow list: if isAdmin();
+
+      // Self registration: always pending, never allowed, bound to the caller's UID.
+      allow create: if signedIn()
+        && request.resource.data.keys().hasOnly(
+             ['deviceId', 'model', 'androidVersion', 'appVersion', 'status', 'allowed', 'ownerUid', 'registeredAt'])
+        && request.resource.data.keys().hasAll(
+             ['deviceId', 'model', 'androidVersion', 'appVersion', 'status', 'allowed', 'ownerUid', 'registeredAt'])
+        && deviceId.size() >= 8 && deviceId.size() <= 64
+        && request.resource.data.deviceId == deviceId
+        && request.resource.data.ownerUid == request.auth.uid
+        && request.resource.data.status == 'pending'
+        && request.resource.data.allowed == false
+        && request.resource.data.registeredAt == request.time
+        && shortString(request.resource.data.model, 80)
+        && shortString(request.resource.data.androidVersion, 40)
+        && shortString(request.resource.data.appVersion, 40);
+
+      allow update: if adminDeviceUpdate() || deviceSelfUpdate() || deviceClaim();
+      allow delete: if isAdmin();
+
+      function adminDeviceUpdate() {
+        let n = request.resource.data;
+        let o = resource.data;
+        return isAdmin()
+          && n.keys().hasOnly(['deviceId', 'model', 'androidVersion', 'appVersion', 'status', 'allowed',
+                               'ownerUid', 'pendingUid', 'registeredAt', 'schoolId', 'expiry', 'updatedAt',
+                               'lastSeen'])
+          && n.deviceId == o.deviceId
+          && n.status in ['pending', 'active', 'locked']
+          && n.allowed is bool
+          && (n.allowed == (n.status == 'active'))
+          // approval is only possible for a device that is bound to a verified UID
+          && (n.status != 'active' || n.get('ownerUid', '') != '')
+          // changing the bound UID is only allowed to the UID the tablet itself asked for,
+          // and always resets the device to "pending" so it must be approved again
+          && (n.get('ownerUid', '') == o.get('ownerUid', '')
+              || (o.get('pendingUid', '') != ''
+                  && n.ownerUid == o.pendingUid
+                  && n.allowed == false
+                  && n.status == 'pending'))
+          && (n.get('schoolId', '') == '' || (n.schoolId is string && exists(/databases/$(database)/documents/sis_schools/$(n.schoolId))));
+      }
+
+      // Tablet may refresh its descriptive fields only.
+      function deviceSelfUpdate() {
+        return signedIn()
+          && resource.data.get('ownerUid', '') == request.auth.uid
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['model', 'appVersion', 'androidVersion'])
+          && shortString(request.resource.data.model, 80)
+          && shortString(request.resource.data.appVersion, 40)
+          && shortString(request.resource.data.androidVersion, 40);
+      }
+
+      // Tablet asks the administrator to (re)bind it to its current auth UID.
+      // It cannot approve, unlock or move itself; the admin must act.
+      function deviceClaim() {
+        return signedIn()
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['pendingUid'])
+          && request.resource.data.pendingUid == request.auth.uid
+          && resource.data.get('ownerUid', '') != request.auth.uid;
+      }
+    }
+
+    // ------------------------------------------------------------------ heartbeat / status
+    match /sis_device_status/{deviceId} {
+      allow get: if isAdmin() || (signedIn() && resource != null && resource.data.get('ownerUid', '') == request.auth.uid);
+      allow list: if isAdmin();
+      allow create, update: if ownsDevice(deviceId)
+        && request.resource.data.keys().hasOnly(
+             ['ownerUid', 'deviceId', 'lastHeartbeat', 'appVersion', 'androidVersion', 'model', 'state',
+              'accessibilityEnabled', 'remoteLiveEnabled', 'tab', 'term', 'scope', 'currentRunId',
+              'currentCommandId', 'lastError', 'csvMonthlyCount', 'csvSbaCount', 'okCount', 'failCount',
+              'runnerBusy'])
+        && request.resource.data.ownerUid == request.auth.uid
+        && request.resource.data.deviceId == deviceId
+        && request.resource.data.lastHeartbeat == request.time
+        && request.resource.data.state in ['idle', 'busy', 'error', 'locked', 'pending']
+        && request.resource.data.accessibilityEnabled is bool
+        && request.resource.data.remoteLiveEnabled is bool
+        && request.resource.data.runnerBusy is bool
+        && request.resource.data.tab is int && request.resource.data.tab >= 0 && request.resource.data.tab <= 2
+        && request.resource.data.term is int && request.resource.data.term >= 0 && request.resource.data.term <= 3
+        && request.resource.data.scope in ['', 'sba0', 'sba1', 'sba2', 'sba3']
+        && shortString(request.resource.data.currentRunId, 64)
+        && shortString(request.resource.data.currentCommandId, 64)
+        && shortString(request.resource.data.lastError, 300)
+        && shortString(request.resource.data.model, 80)
+        && shortString(request.resource.data.appVersion, 40)
+        && shortString(request.resource.data.androidVersion, 40)
+        && nonNegInt(request.resource.data.csvMonthlyCount)
+        && nonNegInt(request.resource.data.csvSbaCount)
+        && nonNegInt(request.resource.data.okCount)
+        && nonNegInt(request.resource.data.failCount);
+      allow delete: if isAdmin();
+    }
+
+    // ------------------------------------------------------------------ commands
+    match /sis_commands/{commandId} {
+
+      // A tablet can read only commands addressed to its own bound UID. Queries MUST include
+      // where('targetUid', '==', <own uid>).
+      allow get, list: if isAdmin() || (signedIn() && resource.data.targetUid == request.auth.uid);
+
+      allow create: if commandCreateOk(commandId);
+      allow update: if adminExpireCommand() || deviceCommandTransition();
+      allow delete: if false;
+
+      function validTransition(a, b) {
+        return (a == 'queued'   && b in ['accepted', 'rejected', 'expired'])
+            || (a == 'accepted' && b in ['running', 'completed', 'failed', 'rejected'])
+            || (a == 'running'  && b in ['completed', 'failed', 'stopped']);
+      }
+
+      // Tablet-side lifecycle. Immutable fields (type, device, school, scope ...) cannot change.
+      function deviceCommandTransition() {
+        let o = resource.data;
+        let n = request.resource.data;
+        return signedIn()
+          && o.targetUid == request.auth.uid
+          && n.diff(o).affectedKeys().hasOnly(
+               ['status', 'updatedAt', 'acceptedAt', 'startedAt', 'completedAt', 'result', 'errorMessage', 'runId'])
+          && n.updatedAt == request.time
+          && validTransition(o.status, n.status)
+          // a command can only be accepted before it expires (server clock, not device clock)
+          && (n.status != 'accepted' || request.time < o.expiresAt)
+          && (n.status != 'expired' || request.time >= o.expiresAt)
+          && (n.status != 'accepted' || n.acceptedAt == request.time)
+          && (n.status != 'running'  || n.startedAt == request.time)
+          && (!(n.status in ['completed', 'failed', 'stopped', 'rejected', 'expired']) || n.completedAt == request.time)
+          && (!('errorMessage' in n) || shortString(n.errorMessage, 500))
+          && (!('result' in n) || (n.result is map && n.result.size() <= 40))
+          && (!('runId' in n) || shortString(n.runId, 64));
+      }
+
+      // Dashboard may only retire a stale queued command.
+      function adminExpireCommand() {
+        return isAdmin()
+          && resource.data.status == 'queued'
+          && request.resource.data.status == 'expired'
+          && request.time >= resource.data.expiresAt
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt', 'completedAt', 'errorMessage'])
+          && request.resource.data.updatedAt == request.time
+          && request.resource.data.completedAt == request.time;
+      }
+
+      function commandCreateOk(commandId) {
+        let c = request.resource.data;
+        let dev = get(/databases/$(database)/documents/sis_devices/$(c.deviceId)).data;
+        let school = get(/databases/$(database)/documents/sis_schools/$(c.schoolId)).data;
+        return isAdmin()
+          && c.keys().hasAll(['commandId', 'deviceId', 'schoolId', 'targetUid', 'type', 'status',
+                              'createdAt', 'updatedAt', 'expiresAt', 'requestedBy'])
+          && c.keys().hasOnly(['commandId', 'deviceId', 'schoolId', 'targetUid', 'type', 'status', 'createdAt',
+                               'updatedAt', 'expiresAt', 'requestedBy', 'runId',
+                               'tab', 'term', 'scope', 'limit', 'onlyFailed', 'dryRun', 'overwrite',
+                               'liveConfirmed', 'overwriteConfirmed'])
+          && c.commandId == commandId
+          && c.status == 'queued'
+          && c.requestedBy == request.auth.uid
+          && c.createdAt == request.time
+          && c.updatedAt == request.time
+          && c.type in ['STATUS', 'SYNC', 'DRY_RUN', 'START', 'STOP']
+          && c.expiresAt is timestamp
+          && c.expiresAt > request.time
+          && c.expiresAt <= request.time + duration.value(15, 'm')
+          // target device must be approved, unlocked, bound, unexpired and belong to the named school
+          && dev.get('allowed', false) == true
+          && dev.get('status', '') == 'active'
+          && dev.get('ownerUid', '') != ''
+          && dev.ownerUid == c.targetUid
+          && dev.get('schoolId', '') != ''
+          && dev.schoolId == c.schoolId
+          && (!('expiry' in dev) || dev.expiry > request.time)
+          && school.get('active', false) == true
+          // every command is audited in the same batch
+          && existsAfter(/databases/$(database)/documents/sis_audit/$('cmd_' + commandId))
+          && commandParamsOk(c);
+      }
+
+      function jobParamsOk(c) {
+        return c.keys().hasAll(['tab', 'term', 'scope', 'limit', 'onlyFailed', 'dryRun', 'overwrite'])
+          && c.tab in [1, 2]
+          && ((c.tab == 1 && c.term == 0 && c.scope == '')
+              || (c.tab == 2 && c.term in [1, 2, 3] && c.scope == 'sba' + string(c.term)))
+          && c.limit in [0, 5]
+          && c.onlyFailed is bool
+          && c.dryRun is bool
+          && c.overwrite is bool
+          && (!c.overwrite || c.type == 'DRY_RUN' || c.get('overwriteConfirmed', false) == true)
+          && (c.type != 'DRY_RUN' || (c.dryRun == true && c.limit == 0 && c.onlyFailed == false))
+          && (c.type != 'START' || (c.dryRun == false && c.get('liveConfirmed', false) == true));
+      }
+
+      function commandParamsOk(c) {
+        return (c.type in ['STATUS', 'SYNC']
+                && c.keys().hasOnly(['commandId', 'deviceId', 'schoolId', 'targetUid', 'type', 'status',
+                                     'createdAt', 'updatedAt', 'expiresAt', 'requestedBy']))
+            || (c.type == 'STOP'
+                && c.keys().hasOnly(['commandId', 'deviceId', 'schoolId', 'targetUid', 'type', 'status',
+                                     'createdAt', 'updatedAt', 'expiresAt', 'requestedBy', 'runId']))
+            || (c.type in ['START', 'DRY_RUN'] && jobParamsOk(c));
+      }
+    }
+
+    // ------------------------------------------------------------------ runs (job progress)
+    // runId == commandId of the START / DRY_RUN command that produced it.
+    // Only aggregated counts and anonymised reason codes are stored: no names, roll numbers,
+    // Form-B / CNIC numbers or marks.
+    match /sis_runs/{runId} {
+      allow get: if isAdmin() || (signedIn() && resource.data.ownerUid == request.auth.uid);
+      allow list: if isAdmin();
+      allow create: if runCreateOk(runId);
+      allow update: if deviceRunUpdate() || adminMarkInterrupted();
+      allow delete: if false;
+
+      function runCreateOk(runId) {
+        let r = request.resource.data;
+        let cmd = get(/databases/$(database)/documents/sis_commands/$(runId)).data;
+        return signedIn()
+          && r.keys().hasOnly(['commandId', 'ownerUid', 'deviceId', 'schoolId', 'tab', 'term', 'scope',
+                               'dryRun', 'limit', 'onlyFailed', 'overwrite', 'status', 'total', 'processed',
+                               'okCount', 'failCount', 'skipCount', 'progress', 'failReasons', 'failedRows',
+                               'createdAt', 'updatedAt', 'finishedAt', 'error', 'stage'])
+          && r.commandId == runId
+          && r.ownerUid == request.auth.uid
+          && cmd.targetUid == request.auth.uid
+          && cmd.type in ['START', 'DRY_RUN']
+          && cmd.status == 'accepted'
+          && r.deviceId == cmd.deviceId
+          && r.schoolId == cmd.schoolId
+          && r.tab == cmd.tab && r.term == cmd.term && r.scope == cmd.scope
+          && r.dryRun == cmd.dryRun && r.limit == cmd.limit
+          && r.onlyFailed == cmd.onlyFailed && r.overwrite == cmd.overwrite
+          && r.status == 'starting'
+          && r.total == 0 && r.processed == 0 && r.okCount == 0 && r.failCount == 0 && r.skipCount == 0
+          && r.createdAt == request.time && r.updatedAt == request.time;
+      }
+
+      function validRunTransition(a, b) {
+        return (a == 'starting' && b in ['starting', 'running', 'failed', 'stopped', 'interrupted'])
+            || (a == 'running'  && b in ['running', 'completed', 'failed', 'stopped', 'interrupted']);
+      }
+
+      function deviceRunUpdate() {
+        let o = resource.data;
+        let n = request.resource.data;
+        return signedIn()
+          && o.ownerUid == request.auth.uid
+          && n.diff(o).affectedKeys().hasOnly(
+               ['status', 'total', 'processed', 'okCount', 'failCount', 'skipCount', 'progress', 'failReasons',
+                'failedRows', 'updatedAt', 'finishedAt', 'error', 'stage'])
+          && validRunTransition(o.status, n.status)
+          && n.updatedAt == request.time
+          && (!(n.status in ['completed', 'failed', 'stopped', 'interrupted']) || n.finishedAt == request.time)
+          && nonNegInt(n.total) && nonNegInt(n.processed) && n.processed <= n.total
+          && n.processed >= o.processed
+          && nonNegInt(n.okCount) && nonNegInt(n.failCount) && nonNegInt(n.skipCount)
+          && n.progress is int && n.progress >= 0 && n.progress <= 100
+          && (!('error' in n) || shortString(n.error, 300))
+          && (!('failReasons' in n) || (n.failReasons is map && n.failReasons.size() <= 30))
+          && (!('failedRows' in n) || (n.failedRows is list && n.failedRows.size() <= 200));
+      }
+
+      // Dashboard may flag a silent job as interrupted; it can never fabricate progress.
+      function adminMarkInterrupted() {
+        return isAdmin()
+          && resource.data.status in ['starting', 'running']
+          && request.resource.data.status == 'interrupted'
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt', 'finishedAt', 'error'])
+          && request.resource.data.updatedAt == request.time
+          && request.resource.data.finishedAt == request.time
+          && shortString(request.resource.data.error, 300);
+      }
+    }
+
+    // ------------------------------------------------------------------ audit log (append only)
+    match /sis_audit/{auditId} {
+      allow read: if isAdmin();
+      allow create: if isAdmin()
+        && request.resource.data.keys().hasOnly(['actorUid', 'actorEmail', 'action', 'target', 'details', 'at'])
+        && request.resource.data.keys().hasAll(['actorUid', 'action', 'at'])
+        && request.resource.data.actorUid == request.auth.uid
+        && request.resource.data.at == request.time
+        && request.resource.data.action in ['LOGIN', 'DEVICE_APPROVE', 'DEVICE_LOCK', 'DEVICE_UNLOCK', 'DEVICE_BIND',
+                                            'SCHOOL_CREATE', 'SCHOOL_DELETE', 'SCHOOL_ACTIVE_CHANGE',
+                                            'SCHOOL_ASSIGN', 'SCHOOL_UNASSIGN', 'CONFIG_CHANGE',
+                                            'CMD_STATUS', 'CMD_SYNC', 'CMD_DRY_RUN', 'CMD_START', 'CMD_STOP',
+                                            'RUN_MARK_INTERRUPTED']
+        && shortString(request.resource.data.get('target', ''), 120)
+        && shortString(request.resource.data.get('actorEmail', ''), 160)
+        && (!('details' in request.resource.data) || (request.resource.data.details is map && request.resource.data.details.size() <= 20));
+      allow update, delete: if false;
+    }
+
+    // everything else is closed
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
