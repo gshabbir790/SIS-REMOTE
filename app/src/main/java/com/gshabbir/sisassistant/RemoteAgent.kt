@@ -428,6 +428,7 @@ object RemoteAgent {
                 return "Remote live uploads are switched OFF on this tablet (turn on \"Remote live uploads\" in the app)"
         }
         if (HelperService.instance == null) return "Accessibility service is not enabled on this tablet"
+        if (app.packageManager.getLaunchIntentForPackage("pk.gov.sed.sis") == null) return "The SIS app (pk.gov.sed.sis) is not installed on this tablet"
         if (active != null || HelperService.instance?.isRunnerBusy() == true) return "Another job is already running on this tablet"
         val sba = tab == 2
         if (Store.totalFor(app, sba) <= 0) return "No CSV imported for " + (if (sba) "SBA" else "Monthly Test")
@@ -705,6 +706,7 @@ object RemoteAgent {
         "safety_stop" -> "Safety stop: could not confirm the SIS Search screen"
         "consecutive_failures" -> "Stopped after 3 consecutive student failures"
         "exception" -> "Stopped by an internal error"
+        "navigation" -> "Could not open the SIS app and reach Students > Search Students"
         else -> null
     }
 

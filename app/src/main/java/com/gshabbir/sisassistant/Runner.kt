@@ -2,6 +2,7 @@ package com.gshabbir.sisassistant
 
 import android.accessibilityservice.AccessibilityService
 import android.content.Context
+import android.content.Intent
 import android.os.Bundle
 import android.view.accessibility.AccessibilityNodeInfo
 import java.text.SimpleDateFormat
@@ -127,6 +128,77 @@ class Runner(private val svc: HelperService) {
             Thread.sleep(100)
         }
         return null
+    }
+
+    // ---- automatic navigation: SIS app > Students > Search Students ----
+    // Elements come from real SIS dumps: the home GridView holds clickable "rl_griditem" tiles whose
+    // "box_heading" text is "Students"; the Students screen has a "Search Students" RadioButton.
+    private fun sisInForeground() = roots().isNotEmpty()
+
+    private fun studentsTile(): AccessibilityNodeInfo? =
+        byId("box_heading").firstOrNull { it.t() == "Students" && it.isVisibleToUser }
+
+    private fun searchTab(): AccessibilityNodeInfo? = all().firstOrNull {
+        it.className?.toString()?.endsWith("RadioButton") == true && it.t() == "Search Students"
+    }
+
+    private fun sisScreen(): String = when {
+        onSearch() -> "search"
+        studentsTile() != null -> "home"
+        searchTab() != null -> "students"
+        else -> "unknown"
+    }
+
+    private fun launchSis(): String? {
+        val intent = svc.packageManager.getLaunchIntentForPackage(pkg)
+            ?: return "The SIS app ($pkg) is not installed on this tablet"
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        return try {
+            svc.startActivity(intent)
+            null
+        } catch (e: Exception) {
+            "Android did not allow opening the SIS app (${e.javaClass.simpleName}). Open it once and start again."
+        }
+    }
+
+    /**
+     * Brings the Search Students screen up. Does nothing when it is already showing. Returns null on
+     * success (or when a stop was requested), otherwise the reason it could not be reached.
+     * A screen that is not recognised is given time to load before Back is ever pressed.
+     */
+    private fun openSisToSearch(): String? {
+        val deadline = System.currentTimeMillis() + 90_000L
+        var launches = 0
+        var backs = 0
+        while (System.currentTimeMillis() < deadline) {
+            if (stopFlag) return null
+            if (!sisInForeground()) {
+                if (launches >= 3) return "The SIS app could not be brought to the front. Open it once and start again."
+                launches++
+                val err = launchSis()
+                if (err != null) return err
+                waitFor(12000) { if (sisInForeground()) true else null }
+                continue
+            }
+            if (dismissDialog()) continue
+            val screen = waitFor(6000) { val sc = sisScreen(); if (sc != "unknown") sc else null } ?: "unknown"
+            if (stopFlag) return null
+            when (screen) {
+                "search" -> return null
+                "home" -> {
+                    studentsTile()?.let { click(it) }
+                    waitFor(6000) { if (sisScreen() != "home") true else null }
+                }
+                "students" -> if (ensureSearch()) return null
+                else -> {
+                    if (backs >= 6) return "Could not reach Students > Search Students. The SIS app may be on a screen that needs you (for example a login)."
+                    backs++
+                    svc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
+                    Thread.sleep(900)
+                }
+            }
+        }
+        return "Timed out while opening Students > Search Students"
     }
 
     private fun onSearch() = byId("btn_search").any { it.isVisibleToUser } &&
@@ -780,7 +852,16 @@ class Runner(private val svc: HelperService) {
 
             try { listener?.onStarted(plannedTotal) } catch (_: Exception) { }
             try {
-                for ((index, s) in list.withIndex()) {
+                // Open SIS > Students > Search Students automatically (no-op when already there).
+                svc.note("Opening SIS: Students > Search Students")
+                if (svc.isScreenLockedOrOff()) stop("screen_locked")
+                val navErr = if (stopFlag) null else openSisToSearch()
+                if (navErr != null && !stopFlag) {
+                    abort = navErr
+                    abortKind = "navigation"
+                    Store.log(ctx, "NAVIGATION FAILED: $navErr")
+                }
+                for ((index, s) in list.take(if (abort == null) list.size else 0).withIndex()) {
                     if (!stopFlag && svc.isScreenLockedOrOff()) stop("screen_locked")
                     if (stopFlag) break
                     if (!dry && limit > 0 && completedCount >= limit) break
@@ -871,7 +952,9 @@ class Runner(private val svc: HelperService) {
                         }
                     }
                 }
-                if (dry) {
+                if (abort != null && completedCount == 0) {
+                    svc.note(abort ?: "")
+                } else if (dry) {
                     val completion = if (stopFlag) "STOPPED BY USER" else if (completedCount >= total) "COMPLETED" else "PARTIAL / SAFETY STOP"
                     val report = "SBA FULL-CLASS DRY RUN\n" +
                         "Term: ${when (curTerm) { 1 -> "1st Term"; 2 -> "2nd Term"; else -> "Final Term" }}\n" +
