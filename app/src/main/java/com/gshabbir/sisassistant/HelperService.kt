@@ -113,11 +113,17 @@ class HelperService : AccessibilityService() {
     }
 
     /** True when the screen is off or the keyguard is showing: Android then hides other apps from automation. */
-    fun isScreenLockedOrOff(): Boolean = try {
-        val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
-        val km = getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
-        !pm.isInteractive || km.isKeyguardLocked
-    } catch (_: Exception) { false }
+    fun isScreenLockedOrOff(): Boolean {
+        return try {
+            val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+            val km = getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
+            val screenOff = !pm.isInteractive
+            val locked = km.isKeyguardLocked
+            screenOff || locked
+        } catch (e: Exception) {
+            false
+        }
+    }
 
     /**
      * Starts the existing automation engine for a validated remote command. Returns null when the
