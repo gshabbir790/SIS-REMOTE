@@ -12,16 +12,21 @@ android {
         applicationId = "com.gshabbir.sisassistant"
         minSdk = 29
         targetSdk = 34
-        versionCode = 2
-        versionName = "0.2"
+        versionCode = 3
+        versionName = "0.3"
     }
 
+    // Signing identity is unchanged (same keystore, same alias). Secrets are no longer in source:
+    // they come from environment variables (GitHub Actions secrets) or ~/.gradle/gradle.properties.
     signingConfigs {
         create("fixed") {
-            storeFile = file("sishelper.jks")
-            storePassword = "sishelper123"
-            keyAlias = "sishelper"
-            keyPassword = "sishelper123"
+            fun secret(name: String): String? =
+                System.getenv(name)?.takeIf { it.isNotBlank() }
+                    ?: (project.findProperty(name) as String?)?.takeIf { it.isNotBlank() }
+            storeFile = file(secret("SIS_KEYSTORE_FILE") ?: "sishelper.jks")
+            storePassword = secret("SIS_KEYSTORE_PASSWORD")
+            keyAlias = secret("SIS_KEY_ALIAS") ?: "sishelper"
+            keyPassword = secret("SIS_KEY_PASSWORD")
         }
     }
 
