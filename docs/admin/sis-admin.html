@@ -107,7 +107,16 @@ code{font-size:12px;word-break:break-all}
 import{initializeApp}from'https://www.gstatic.com/firebasejs/13.2.0/firebase-app.js';
 import{getAuth,signInWithEmailAndPassword,onAuthStateChanged,signOut}from'https://www.gstatic.com/firebasejs/13.2.0/firebase-auth.js';
 import{getFirestore,collection,doc,getDoc,setDoc,updateDoc,deleteDoc,writeBatch,serverTimestamp,Timestamp,query,orderBy,limit,onSnapshot}from'https://www.gstatic.com/firebasejs/13.2.0/firebase-firestore.js';
-const app=initializeApp({apiKey:"AIzaSyALtNdUPsCIQ5jK84C0JLp_r0hJHgLMVMQ",authDomain:"gps-camera-9af65.firebaseapp.com",projectId:"gps-camera-9af65",storageBucket:"gps-camera-9af65.firebasestorage.app",messagingSenderId:"165291844049",appId:"1:165291844049:web:4570ca140e194929ec00f0"});
+const firebaseConfig={
+ apiKey:"AIzaSyBzQWourN0HZN2JKOFL2MGZRKkZF1aRZMs",
+ authDomain:"sis-remote.firebaseapp.com",
+ projectId:"sis-remote",
+ storageBucket:"sis-remote.firebasestorage.app",
+ messagingSenderId:"646145928870",
+ appId:"1:646145928870:web:9a4ca1e62df76868894e67",
+ measurementId:"G-ZG87QS3FS3"
+};
+const app=initializeApp(firebaseConfig);
 const auth=getAuth(app),db=getFirestore(app),$=id=>document.getElementById(id);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const ONLINE_MS=150000,STALE_RUN_MS=90000;
@@ -131,10 +140,11 @@ $('loginBtn').onclick=async()=>{try{await signInWithEmailAndPassword(auth,$('ema
 $('logout').onclick=$('deniedOut').onclick=()=>signOut(auth);
 onAuthStateChanged(auth,async u=>{
  unsubs.forEach(f=>f());unsubs=[];me=null;
+ $('denied').querySelector('h2').textContent='Not authorized';$('denied').querySelector('p').textContent='This account is signed in but is not an active SIS administrator.';
  $('login').classList.toggle('hide',!!u);$('app').classList.add('hide');$('denied').classList.add('hide');
  if(!u)return;
  let ok=false;
- try{if(!u.isAnonymous){const a=await getDoc(doc(db,'sis_admins',u.uid));ok=a.exists()&&a.data().active===true}}catch(e){ok=false}
+ try{if(!u.isAnonymous){const a=await getDoc(doc(db,'sis_admins',u.uid));ok=a.exists()&&a.data().active===true}}catch(e){console.error('Admin verification failed',e);$('deniedUid').textContent=u.uid;$('denied').classList.remove('hide');$('denied').querySelector('h2').textContent='Admin verification error';$('denied').querySelector('p').textContent='Firestore verification failed: '+(e.code||e.message);return}
  if(!ok){$('deniedUid').textContent=u.uid;$('denied').classList.remove('hide');return}
  me=u;$('who').textContent=u.email||u.uid;$('app').classList.remove('hide');
  subscribe();
