@@ -9,6 +9,23 @@ import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 
+/**
+ * Receives anonymised progress from a remotely started run. Callbacks arrive on the runner thread.
+ * No student name, roll number, Form-B number or mark is ever passed through this interface:
+ * only counts, the 1-based CSV row position and a short outcome code.
+ */
+interface RunListener {
+    fun onStarted(total: Int)
+    fun onStudent(row: Int, total: Int, processed: Int, ok: Int, failed: Int, skipped: Int, code: String)
+    fun onFinished(summary: RunSummary)
+}
+
+/** status = completed | stopped | failed (failed = aborted by a safety stop or an internal error). */
+data class RunSummary(
+    val status: String, val total: Int, val processed: Int, val ok: Int, val failed: Int, val skipped: Int,
+    val reasons: Map<String, Int>, val failedRows: List<Int>, val error: String?
+)
+
 /** Automation: finds each student in the SIS app by Form-B and enters Monthly Test or SBA marks. */
 class Runner(private val svc: HelperService) {
     @Volatile var stopFlag = false
@@ -22,6 +39,9 @@ class Runner(private val svc: HelperService) {
     private var curTab = 1          // 1 = Monthly Test, 2 = SBA
     private var curTerm = 0         // SBA: 1 = 1st, 2 = 2nd, 3 = Final Term
     private var overwrite = false   // SBA: allow changing an existing different value
+    // Remote runs with Overwrite OFF: Monthly Test must also refuse to change an existing value
+    // (the local panel keeps its original behaviour because this stays false there).
+    private var strictNoOverwrite = false
 
     private val ctx: Context get() = svc.applicationContext
     private val pkg = "pk.gov.sed.sis"
@@ -403,6 +423,11 @@ class Runner(private val svc: HelperService) {
             val before = if (cur == "A") "A" else if (cur == "P") (r.marks?.t() ?: "") else "-"
             val v = (s.marks[key] ?: "").trim()
             if (v.isEmpty()) { blanks++; continue }
+            if (strictNoOverwrite && prior) {
+                val isAbsent = v.equals("A", ignoreCase = true)
+                val unchanged = if (isAbsent) cur == "A" else (cur == "P" && (r.marks?.t() ?: "") == v)
+                if (!unchanged) return "FAIL: ${r.name} already has a value and Overwrite is OFF"
+            }
             svc.note("${s.roll} $expName\n${r.name}: $v")
             if (v.equals("A", ignoreCase = true)) {
                 if (cur == "A") {
@@ -646,19 +671,66 @@ class Runner(private val svc: HelperService) {
             res.contains("Year/Month") || res.contains("Subject row") || res.contains("No subjects found") ||
             res.contains("Result tab did not open") || res.contains("Result tab not found"))
 
-    fun start(dry: Boolean, limit: Int, onlyFailed: Boolean, tab: Int, term: Int, overwriteOn: Boolean) {
-        if (running) { svc.note("Already running"); return }
-        if (tab == 2 && term !in 1..3) { svc.note("Select a term first"); return }
+    /** Maps a raw result line (which may contain a student name or Form-B) to a safe, anonymous code. */
+    private fun outcomeCode(res: String): String = when {
+        res.contains("SAFETY STOP") -> "SAFETY_STOP"
+        res.startsWith("OK") -> "OK"
+        res.startsWith("SAME") -> "SAME"
+        res.startsWith("DRY:") -> "DRY_OK"
+        res.startsWith("SKIP") -> "SKIP_NO_MARKS"
+        res.startsWith("CHECK") -> "OUTCOME_UNKNOWN"
+        res.contains("Overwrite is OFF") || res.contains("Not overwritten") -> "OVERWRITE_BLOCKED"
+        res.contains("Name mismatch") -> "NAME_MISMATCH"
+        res.contains("Form-B mismatch") -> "FORMB_MISMATCH"
+        res.contains("not found in search") -> "STUDENT_NOT_FOUND"
+        res.contains("invalid mark") || res.contains("outside 0-") || res.contains(" > ") -> "INVALID_MARK"
+        res.contains("not open yet") -> "TERM_NOT_OPEN"
+        res.contains("Search") || res.contains("Form-B field") -> "SEARCH_FAILED"
+        res.contains("Result tab") || res.contains("Monthly Test") || res.contains("Update page") ||
+            res.contains("Year/Month") || res.contains("Subject row") || res.contains("No subjects") -> "SCREEN_NAVIGATION"
+        res.contains("Toast") -> "SIS_REJECTED"
+        else -> "FAILED_OTHER"
+    }
+
+    /**
+     * Local (floating panel) entry point; behaviour is unchanged.
+     * Returns null when the run started, otherwise the reason it did not start.
+     */
+    fun start(dry: Boolean, limit: Int, onlyFailed: Boolean, tab: Int, term: Int, overwriteOn: Boolean): String? =
+        begin(dry, limit, onlyFailed, tab, term, overwriteOn, null, false)
+
+    /**
+     * Remote entry point. Progress is reported to [listener]. With Overwrite OFF the Monthly Test
+     * tab also refuses to change an existing value. Returns null on success, else the reason.
+     */
+    fun startRemote(
+        dry: Boolean, limit: Int, onlyFailed: Boolean, tab: Int, term: Int, overwriteOn: Boolean, listener: RunListener
+    ): String? = begin(dry, limit, onlyFailed, tab, term, overwriteOn, listener, !overwriteOn)
+
+    private fun begin(
+        dry: Boolean, limit: Int, onlyFailed: Boolean, tab: Int, term: Int, overwriteOn: Boolean,
+        listener: RunListener?, strict: Boolean
+    ): String? {
+        if (running) { svc.note("Already running"); return "Already running" }
+        if (tab != 1 && tab != 2) return "Invalid tab"
+        if (tab == 2 && term !in 1..3) { svc.note("Select a term first"); return "Select a term first" }
         curTab = tab
         curTerm = term
         overwrite = overwriteOn
+        strictNoOverwrite = strict
         Store.scope = if (tab == 2) "sba$term" else ""
         val label = Store.scopeLabel()
         val everyone = Store.load(ctx)
         val list = if (onlyFailed) everyone.filter { (Store.status(ctx, it.formB) ?: "").startsWith("FAIL") } else everyone
-        if (list.isEmpty()) { svc.note(if (onlyFailed) "No failed students" else "No students: import the CSV first"); return }
+        if (list.isEmpty()) {
+            val why = if (onlyFailed) "No failed students" else "No students: import the CSV first"
+            svc.note(why)
+            return why
+        }
         stopFlag = false
         running = true
+        // Full-class Dry Run intentionally ignores the live-run limit.
+        val plannedTotal = if (!dry && limit > 0) minOf(limit, list.size) else list.size
         val t = Thread {
             var failStreak = 0
             var successCount = 0
@@ -667,10 +739,33 @@ class Runner(private val svc: HelperService) {
             var completedCount = 0
             val studentLines = StringBuilder()
             val total = list.size
+
+            // anonymised counters for the remote dashboard
+            var okN = 0
+            var failN = 0
+            var skipN = 0
+            var processedN = 0
+            val reasons = LinkedHashMap<String, Int>()
+            val failedRows = ArrayList<Int>()
+            var abort: String? = null
+            fun tally(index: Int, code: String) {
+                processedN++
+                when {
+                    code == "OK" || code == "SAME" || code == "DRY_OK" -> okN++
+                    code.startsWith("SKIP") -> skipN++
+                    else -> {
+                        failN++
+                        reasons[code] = (reasons[code] ?: 0) + 1
+                        if (failedRows.size < 200) failedRows.add(index + 1)
+                    }
+                }
+                try { listener?.onStudent(index + 1, plannedTotal, processedN, okN, failN, skipN, code) } catch (_: Exception) { }
+            }
+
+            try { listener?.onStarted(plannedTotal) } catch (_: Exception) { }
             try {
                 for ((index, s) in list.withIndex()) {
                     if (stopFlag) break
-                    // Full-class Dry Run intentionally ignores the live-run limit.
                     if (!dry && limit > 0 && completedCount >= limit) break
                     val studentName = s.nameSis.ifBlank { s.nameForm }
                     svc.note("Student ${index + 1} of $total\n${s.roll} $studentName\n${if (dry) "DRY RUN" else "Processing"}")
@@ -680,6 +775,7 @@ class Runner(private val svc: HelperService) {
                         Store.log(ctx, "[$label] ${s.roll} $studentName [${s.section}] -> $why")
                         studentLines.append("${index + 1}. ${s.roll} $studentName: $why\n")
                         completedCount++
+                        tally(index, if (s.formB.isBlank()) "SKIP_FORMB" else "SKIP_NO_MARKS")
                         continue
                     }
                     val sig = s.marks.values.joinToString("|").hashCode().toString()
@@ -688,9 +784,11 @@ class Runner(private val svc: HelperService) {
                         Store.log(ctx, "[$label] ${s.roll} $studentName [${s.section}] -> SKIP: already completed")
                         studentLines.append("${index + 1}. ${s.roll} $studentName: SKIP: already completed\n")
                         completedCount++
+                        tally(index, "SKIP_DONE")
                         continue
                     }
                     var res = process(s, dry)
+                    // Only navigation glitches that happen BEFORE anything is saved are retried (see isTransient).
                     if (!dry && isTransient(res)) {
                         Store.log(ctx, "  retrying: $res")
                         Thread.sleep(300)
@@ -700,6 +798,7 @@ class Runner(private val svc: HelperService) {
                     studentLines.append("${index + 1}. ${s.roll} $studentName [${s.section}]: $res\n")
                     completedCount++
                     if (res == "STOP") break
+                    tally(index, outcomeCode(res))
 
                     if (dry) {
                         when {
@@ -709,12 +808,14 @@ class Runner(private val svc: HelperService) {
                         }
                         if (res.contains("SAFETY STOP")) {
                             Store.log(ctx, "DRY RUN ABORTED: unsafe navigation state; no further student opened")
+                            abort = "Safety stop: could not confirm return to the SIS Search screen"
                             break
                         }
                         // Continue after an individual error only when the next search
                         // screen is visibly confirmed. Never guess the current SIS page.
                         if (!onSearch() && !closeDryRunAndReturnToSearch()) {
                             Store.log(ctx, "DRY RUN ABORTED: Search screen not confirmed after ${s.formB}")
+                            abort = "Safety stop: Search screen not confirmed"
                             break
                         }
                         continue
@@ -735,7 +836,11 @@ class Runner(private val svc: HelperService) {
                     } else {
                         Store.setStatus(ctx, s.formB, "FAIL")
                         failStreak++
-                        if (failStreak >= 3) { svc.note("Stopped: 3 failures in a row. Check the Log"); break }
+                        if (failStreak >= 3) {
+                            svc.note("Stopped: 3 failures in a row. Check the Log")
+                            abort = "Stopped after 3 consecutive failures"
+                            break
+                        }
                     }
                 }
                 if (dry) {
@@ -761,11 +866,25 @@ class Runner(private val svc: HelperService) {
             } catch (e: Exception) {
                 Store.log(ctx, "CRASH: ${e.message}")
                 svc.note("Error: ${e.message}")
+                abort = "Runner exception: ${e.javaClass.simpleName}"
             }
+            val wasStopped = stopFlag && processedN < plannedTotal
             running = false
+            strictNoOverwrite = false
+            val status = when {
+                abort != null -> "failed"
+                wasStopped -> "stopped"
+                else -> "completed"
+            }
+            try {
+                listener?.onFinished(
+                    RunSummary(status, plannedTotal, processedN, okN, failN, skipN, reasons, failedRows, abort)
+                )
+            } catch (_: Exception) { }
         }
         t.isDaemon = true
         t.start()
+        return null
     }
 
 }

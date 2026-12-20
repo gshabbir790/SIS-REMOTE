@@ -68,6 +68,27 @@ class MainActivity : Activity() {
             if (svc != null) svc.reopenPanel()
             else Toast.makeText(this, "First enable SIS Assistant in Accessibility settings", Toast.LENGTH_LONG).show()
         }
+        val remoteBtn = Button(this)
+        remoteBtn.isAllCaps = false
+        fun refreshRemoteBtn() {
+            remoteBtn.text = if (RemoteAgent.isRemoteLiveEnabled(this)) "Remote live uploads: ON (tap to turn OFF)"
+                else "Remote live uploads: OFF (tap to allow)"
+        }
+        remoteBtn.setOnClickListener {
+            if (RemoteAgent.isRemoteLiveEnabled(this)) {
+                RemoteAgent.setRemoteLiveEnabled(this, false)
+                refreshRemoteBtn()
+            } else {
+                AlertDialog.Builder(this)
+                    .setTitle("Allow remote live uploads?")
+                    .setMessage("The administrator will be able to start a LIVE marks upload on this tablet from the dashboard (after typing a confirmation there). Dry Run never needs this. Turn it ON only while you are present and the SIS app is ready.")
+                    .setPositiveButton("Allow") { _, _ -> RemoteAgent.setRemoteLiveEnabled(this, true); refreshRemoteBtn() }
+                    .setNegativeButton("Cancel", null)
+                    .show()
+            }
+        }
+        refreshRemoteBtn()
+        root.addView(remoteBtn)
         addButton("Reset progress...") {
             val items = arrayOf("Monthly Test", "SBA - 1st Term", "SBA - 2nd Term", "SBA - Final Term")
             val scopes = arrayOf("", "sba1", "sba2", "sba3")
@@ -99,6 +120,7 @@ class MainActivity : Activity() {
             "The panel can be dragged. \"\u2013\" turns it into a small \"SIS\" button on the screen edge (tap it to open again). \"\u2715\" hides it (use \"Show panel\" here to bring it back)."
         root.addView(help)
         setContentView(ScrollView(this).apply { addView(root) })
+        RemoteAgent.start(applicationContext)
         DeviceLicense.checkAsync(this) { result ->
             if (!result.allowed) showLicenseGate(result.deviceId, result.message)
         }
@@ -118,7 +140,7 @@ class MainActivity : Activity() {
             setTypeface(null, android.graphics.Typeface.BOLD)
         }
         val detail = TextView(this).apply {
-            text = "$message\\n\\nDevice ID:\\n$deviceId\\n\\nPlease send this ID to the SIS Assistant administrator. This screen will recheck after you tap Check again."
+            text = "$message\n\nDevice ID:\n$deviceId\n\nPlease send this ID to the SIS Assistant administrator. This screen will recheck after you tap Check again."
             textSize = 15f
             setPadding(0,24,0,24)
         }
@@ -129,7 +151,7 @@ class MainActivity : Activity() {
                 DeviceLicense.checkAsync(this@MainActivity) { r ->
                     isEnabled = true
                     if (r.allowed) recreate() else detail.text =
-                        "${r.message}\\n\\nDevice ID:\\n${r.deviceId}"
+                        "${r.message}\n\nDevice ID:\n${r.deviceId}"
                 }
             }
         }
@@ -151,6 +173,7 @@ class MainActivity : Activity() {
             .append("   Updated: ").append(k.updated).append('\n')
         sb.append("Pending: ").append(k.pending).append("   No marks: ").append(k.noMarks).append('\n')
         sb.append("Accessibility service: ").append(svc).append('\n')
+        sb.append(RemoteAgent.statusLine()).append('\n')
         info.text = sb.toString()
     }
 

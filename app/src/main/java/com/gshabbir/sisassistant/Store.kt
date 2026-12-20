@@ -115,6 +115,11 @@ object Store {
         prefs(c).all.entries.count { inScope(it.key) && (it.value as? String)?.startsWith("OK") == true }
     fun failCount(c: Context): Int =
         prefs(c).all.entries.count { inScope(it.key) && (it.value as? String)?.startsWith("FAIL") == true }
+    /** Same counters for an explicit scope, without touching the shared [scope] used by a running job. */
+    fun okCountFor(c: Context, sc: String): Int =
+        prefs(c).all.entries.count { inScope(it.key, sc) && (it.value as? String)?.startsWith("OK") == true }
+    fun failCountFor(c: Context, sc: String): Int =
+        prefs(c).all.entries.count { inScope(it.key, sc) && (it.value as? String)?.startsWith("FAIL") == true }
     fun resetProgress(c: Context, sc: String) {
         val e = prefs(c).edit()
         for (k in prefs(c).all.keys) if (inScope(k, sc)) e.remove(k)

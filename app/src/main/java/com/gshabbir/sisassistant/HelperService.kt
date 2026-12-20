@@ -70,6 +70,9 @@ class HelperService : AccessibilityService() {
         buildPanel()
         note("Select Monthly Test or SBA")
         h.post(tick)
+        // Remote management: (re)start the agent and tell it the Accessibility service is available.
+        RemoteAgent.start(applicationContext)
+        RemoteAgent.onAccessibilityChanged(true)
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -86,6 +89,7 @@ class HelperService : AccessibilityService() {
 
     override fun onUnbind(intent: Intent?): Boolean {
         runner?.stop()
+        RemoteAgent.onAccessibilityChanged(false)
         h.removeCallbacks(tick)
         panel?.let { try { wm?.removeView(it) } catch (_: Exception) { } }
         panel = null
@@ -94,6 +98,37 @@ class HelperService : AccessibilityService() {
     }
 
     fun note(msg: String) { noteText = msg }
+
+    // ---------------- remote management hooks (called by RemoteAgent on the main thread) ----------------
+    fun isRunnerBusy(): Boolean = runner?.running == true
+    fun panelTab(): Int = tab
+    fun panelTerm(): Int = term
+
+    /** Cooperative stop; the Runner checks its flag between steps and inside every wait. */
+    fun requestStop() {
+        runner?.stop()
+        note("Stop requested remotely")
+    }
+
+    /**
+     * Starts the existing automation engine for a validated remote command. Returns null when the
+     * run started, otherwise the reason it did not. Must be called on the main thread because it
+     * updates the floating panel exactly as a local selection would.
+     */
+    fun remoteStart(
+        dry: Boolean, limit: Int, onlyFailed: Boolean, tabN: Int, termN: Int, overwriteOn: Boolean, listener: RunListener
+    ): String? {
+        val r = runner ?: return "Automation engine is not ready"
+        if (r.running) return "Another job is already running"
+        tab = tabN
+        term = if (tabN == 2) termN else 0
+        overwrite = overwriteOn
+        armedKey = ""
+        Store.scope = scopeFor()
+        refreshUi()
+        note("Remote command: " + (if (dry) "DRY RUN" else "START") + " - " + Store.scopeLabel())
+        return r.startRemote(dry, limit, onlyFailed, tabN, termN, overwriteOn, listener)
+    }
 
     /** Used by the app's "Show panel" button. */
     fun reopenPanel() { h.post { state = 0; applyState() } }

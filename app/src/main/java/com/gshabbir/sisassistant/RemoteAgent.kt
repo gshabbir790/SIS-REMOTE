@@ -1,0 +1,699 @@
+package com.gshabbir.sisassistant
+
+import android.content.Context
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import com.google.firebase.Timestamp
+import com.google.firebase.firestore.DocumentSnapshot
+import com.google.firebase.firestore.DocumentChange
+import com.google.firebase.firestore.FieldValue
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.ListenerRegistration
+import com.google.firebase.firestore.Source
+import java.util.concurrent.Executors
+
+/**
+ * Receives commands from the central dashboard through Firestore and runs them on the existing
+ * automation engine (HelperService / Runner).
+ *
+ * Guarantees
+ *  - Only commands addressed to this tablet's verified Firebase UID are ever delivered (rules).
+ *  - A command is executed at most once: it is claimed with a Firestore transaction
+ *    (queued -> accepted). Any other state means "somebody already took it" and it is skipped.
+ *    A listener reconnect therefore cannot execute it twice.
+ *  - Commands expire server-side (the rules refuse "accepted" after expiresAt), and a START /
+ *    DRY_RUN found when this process (re)attaches is rejected instead of run after a restart.
+ *  - One active job per tablet; STOP is always honoured.
+ *  - Progress comes from the Runner's real counters. No student name, roll number, Form-B or mark
+ *    is ever sent to Firebase: only counts, CSV row positions and anonymous outcome codes.
+ *
+ * Threading: all agent state is touched on the main thread. Runner callbacks arrive on the runner
+ * thread and only call thread-safe Firestore APIs or post back to the main thread.
+ */
+object RemoteAgent {
+    private const val HEARTBEAT_IDLE_MS = 60_000L
+    private const val HEARTBEAT_BUSY_MS = 20_000L
+    private const val PROGRESS_MIN_MS = 3_000L
+    private const val STOP_WAIT_MS = 20_000L
+    private const val LAUNCH_TIMEOUT_MS = 15_000L
+    private const val ERROR_TTL_MS = 30 * 60_000L
+    private const val PREFS = "remote_agent"
+
+    private val main = Handler(Looper.getMainLooper())
+    private val worker = Executors.newSingleThreadExecutor()
+
+    private lateinit var app: Context
+    private var started = false
+    private var connecting = false
+    private var uid = ""
+    private var deviceId = ""
+    private var device: DeviceLicense.DeviceState? = null
+    private var deviceListener: ListenerRegistration? = null
+    private var cmdListener: ListenerRegistration? = null
+    private var initialBatch = true
+
+    private val inFlight = HashSet<String>()
+    private val queue = java.util.ArrayDeque<Pair<DocumentSnapshot, Boolean>>()
+    private var processing = false
+
+    @Volatile private var active: Job? = null
+    private var lastError = ""
+    private var lastErrorAt = 0L
+    private var hbPending = false
+    private var hbPendingSince = 0L
+
+    private fun db() = FirebaseFirestore.getInstance()
+    private fun prefs() = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+
+    // =====================================================================================
+    // public API
+    // =====================================================================================
+
+    /** Idempotent. Called from the Accessibility service and from the main screen. */
+    fun start(context: Context) {
+        main.post {
+            if (started) return@post
+            started = true
+            app = context.applicationContext
+            main.postDelayed(tick, 1_500)
+            connect()
+        }
+    }
+
+    /** The Accessibility service connected or disconnected: report it right away. */
+    fun onAccessibilityChanged(on: Boolean) {
+        main.post {
+            if (!started) return@post
+            if (!on) recordError("Accessibility service was turned OFF")
+            writeHeartbeat()
+        }
+    }
+
+    /** Local opt-in: a remote LIVE upload is refused unless the tablet's owner switched this on. */
+    fun isRemoteLiveEnabled(context: Context): Boolean =
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean("remote_live", false)
+
+    fun setRemoteLiveEnabled(context: Context, on: Boolean) {
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean("remote_live", on).apply()
+        main.post { if (started) writeHeartbeat() }
+    }
+
+    /** One line for the main screen. */
+    fun statusLine(): String {
+        if (!started) return "Remote management: starting"
+        val st = device ?: return "Remote management: connecting" + (if (lastError.isNotEmpty()) " ($lastError)" else "")
+        if (!st.approved) return "Remote management: " + st.message
+        return if (active != null || HelperService.instance?.isRunnerBusy() == true)
+            "Remote management: connected, job running" else "Remote management: connected"
+    }
+
+    // =====================================================================================
+    // connection / registration
+    // =====================================================================================
+
+    private val tick = object : Runnable {
+        override fun run() {
+            try { onTick() } catch (_: Exception) { }
+            val busy = active != null || HelperService.instance?.isRunnerBusy() == true
+            main.postDelayed(this, if (busy) HEARTBEAT_BUSY_MS else HEARTBEAT_IDLE_MS)
+        }
+    }
+
+    private fun onTick() {
+        if (device == null) { connect(); return }
+        if (deviceListener == null) attachDeviceListener()
+        if (device?.boundToThisUid == true && cmdListener == null) attachCommandListener()
+        writeHeartbeat()
+        active?.touch()
+        rescanQueued()
+    }
+
+    private fun connect() {
+        if (connecting) return
+        connecting = true
+        worker.execute {
+            try {
+                val st = DeviceLicense.register(app)
+                DeviceLicense.refreshDescriptiveFields(app, st)
+                main.post { connecting = false; onRegistered(st) }
+            } catch (e: Exception) {
+                val msg = DeviceLicense.describeError(e)
+                main.post { connecting = false; recordError(msg) }
+            }
+        }
+    }
+
+    private fun onRegistered(st: DeviceLicense.DeviceState) {
+        uid = st.uid
+        deviceId = st.deviceId
+        device = st
+        attachDeviceListener()
+        if (st.boundToThisUid) {
+            attachCommandListener()
+            recoverInterruptedRun()
+        }
+        writeHeartbeat()
+    }
+
+    /** Live view of our own device record: approval, lock, school assignment, binding. */
+    private fun attachDeviceListener() {
+        deviceListener?.remove()
+        deviceListener = db().collection("sis_devices").document(deviceId).addSnapshotListener { snap, err ->
+            if (err != null) {
+                recordError("Device listener: " + err.code.name)
+                deviceListener?.remove()
+                deviceListener = null           // re-attached by the next tick
+                return@addSnapshotListener
+            }
+            if (snap != null && snap.exists()) onDeviceDoc(snap)
+        }
+    }
+
+    private fun onDeviceDoc(snap: DocumentSnapshot) {
+        val before = device
+        val st = DeviceLicense.stateFrom(deviceId, uid, snap)
+        device = st
+        if (st.boundToThisUid && cmdListener == null) { attachCommandListener(); recoverInterruptedRun() }
+        if (!st.boundToThisUid && cmdListener != null) { cmdListener?.remove(); cmdListener = null }
+        if (!st.approved && HelperService.instance?.isRunnerBusy() == true) {
+            // Locked / un-approved / expired while a job is running: stop at once.
+            HelperService.instance?.requestStop()
+            recordError("Device was locked or un-approved; the running job was stopped")
+        }
+        if (before?.approved != st.approved || before?.schoolId != st.schoolId) writeHeartbeat()
+    }
+
+    // =====================================================================================
+    // command intake
+    // =====================================================================================
+
+    private fun attachCommandListener() {
+        cmdListener?.remove()
+        initialBatch = true
+        val q = db().collection("sis_commands")
+            .whereEqualTo("targetUid", uid)
+            .whereEqualTo("status", "queued")
+        cmdListener = q.addSnapshotListener { snap, err ->
+            if (err != null) {
+                recordError("Command listener: " + err.code.name)
+                cmdListener?.remove()
+                cmdListener = null              // re-attached by the next tick
+                return@addSnapshotListener
+            }
+            if (snap == null) return@addSnapshotListener
+            val initial = initialBatch
+            if (!snap.metadata.isFromCache) initialBatch = false
+            for (ch in snap.documentChanges) {
+                if (ch.type == DocumentChange.Type.ADDED || ch.type == DocumentChange.Type.MODIFIED) enqueue(ch.document, initial)
+            }
+        }
+    }
+
+    /** Safety net for a dropped listener or a missed event. */
+    private fun rescanQueued() {
+        if (uid.isEmpty() || device?.boundToThisUid != true) return
+        db().collection("sis_commands")
+            .whereEqualTo("targetUid", uid)
+            .whereEqualTo("status", "queued")
+            .get(Source.SERVER)
+            .addOnSuccessListener { qs -> for (d in qs.documents) enqueue(d, false) }
+    }
+
+    private fun enqueue(doc: DocumentSnapshot, initial: Boolean) {
+        if (!inFlight.add(doc.id)) return
+        queue.addLast(doc to initial)
+        drain()
+    }
+
+    private fun drain() {
+        if (processing) return
+        val next = queue.pollFirst() ?: return
+        processing = true
+        handle(next.first, next.second) {
+            inFlight.remove(next.first.id)
+            processing = false
+            drain()
+        }
+    }
+
+    // =====================================================================================
+    // command handling
+    // =====================================================================================
+
+    private fun num(v: Any?): Int? = (v as? Number)?.toInt()
+
+    private fun handle(doc: DocumentSnapshot, initial: Boolean, done: () -> Unit) {
+        val id = doc.id
+        val cmd = doc.data
+        if (cmd == null || doc.getString("status") != "queued") { done(); return }
+        val type = cmd["type"] as? String ?: ""
+
+        val exp = doc.getTimestamp("expiresAt")
+        if (exp != null && Timestamp.now().seconds >= exp.seconds) {
+            claim(id, "expired", "Command expired before the tablet processed it") { done() }
+            return
+        }
+        val reason = validate(cmd, type)
+        if (reason != null) {
+            claim(id, "rejected", reason) { done() }
+            return
+        }
+        // A job command that was already waiting when this process attached is not run after a
+        // restart or reconnect: the administrator must send it again.
+        if (initial && (type == "START" || type == "DRY_RUN")) {
+            claim(id, "rejected", "This tablet restarted or reconnected before the command was accepted. Send it again.") { done() }
+            return
+        }
+        when (type) {
+            "STATUS", "SYNC" -> claim(id, "accepted", null) { ok ->
+                if (!ok) { done() } else {
+                    if (type == "SYNC") active?.flush()
+                    writeHeartbeat(true) { sent ->
+                        if (sent) finishCommand(id, "completed", statusResult(), null)
+                        else finishCommand(id, "failed", null, "Could not write the status to Firestore")
+                        done()
+                    }
+                }
+            }
+            "STOP" -> claim(id, "accepted", null) { ok ->
+                if (!ok) { done() } else handleStop(id, done)
+            }
+            else -> claim(id, "accepted", null) { ok ->
+                if (!ok) { done() } else launchJob(id, cmd, type == "DRY_RUN", done)
+            }
+        }
+    }
+
+    /** Returns a rejection reason, or null when the command may run. */
+    private fun validate(cmd: Map<String, Any?>, type: String): String? {
+        val st = device ?: return "Device record is not loaded yet"
+        if (!st.boundToThisUid) return "This tablet is not bound to this installation"
+        if (!st.approved) return "Device is not approved, is locked, or its license expired"
+        if (cmd["deviceId"] != deviceId) return "Command is addressed to a different device"
+        if (cmd["targetUid"] != uid) return "Command is addressed to a different installation"
+        if (st.schoolId.isBlank()) return "No school is assigned to this device"
+        if (cmd["schoolId"] != st.schoolId) return "Wrong school: the command is for a different school than the one assigned to this device"
+        if (type !in listOf("STATUS", "SYNC", "STOP", "START", "DRY_RUN")) return "Unknown command type"
+
+        if (type == "STOP") {
+            val wanted = cmd["runId"] as? String
+            if (wanted != null && wanted.isNotEmpty() && active != null && active?.id != wanted)
+                return "STOP refers to a different run than the one in progress"
+            return null
+        }
+        if (type == "STATUS" || type == "SYNC") return null
+
+        // ---- START / DRY_RUN ----
+        val dry = type == "DRY_RUN"
+        val tab = num(cmd["tab"]) ?: return "Missing tab"
+        val term = num(cmd["term"]) ?: return "Missing term"
+        val scope = cmd["scope"] as? String ?: return "Missing scope"
+        val limit = num(cmd["limit"]) ?: return "Missing limit"
+        val onlyFailed = cmd["onlyFailed"] as? Boolean ?: return "Missing onlyFailed"
+        val overwrite = cmd["overwrite"] as? Boolean ?: return "Missing overwrite"
+        val dryFlag = cmd["dryRun"] as? Boolean ?: return "Missing dryRun"
+        if (dryFlag != dry) return "dryRun flag does not match the command type"
+
+        // tab / term / scope must agree exactly; never silently switch term
+        when (tab) {
+            1 -> if (term != 0 || scope != "") return "Monthly Test must use an empty scope and no term"
+            2 -> {
+                if (term !in 1..3) return "SBA requires a valid term (1, 2 or Final)"
+                if (scope != "sba$term") return "Scope does not match the requested SBA term"
+            }
+            else -> return "Invalid tab"
+        }
+        if (limit != 0 && limit != 5) return "Invalid student limit"
+        if (dry && (limit != 0 || onlyFailed)) return "Dry Run is always a full-class pass"
+        if (overwrite && !dry && cmd["overwriteConfirmed"] != true) return "Overwrite requires explicit confirmation"
+        if (!dry) {
+            if (cmd["liveConfirmed"] != true) return "Live upload requires explicit confirmation"
+            if (!isRemoteLiveEnabled(app))
+                return "Remote live uploads are switched OFF on this tablet (turn on \"Remote live uploads\" in the app)"
+        }
+        if (HelperService.instance == null) return "Accessibility service is not enabled on this tablet"
+        if (active != null || HelperService.instance?.isRunnerBusy() == true) return "Another job is already running on this tablet"
+        val sba = tab == 2
+        if (Store.totalFor(app, sba) <= 0) return "No CSV imported for " + (if (sba) "SBA" else "Monthly Test")
+        if (onlyFailed && Store.failCountFor(app, scope) <= 0) return "There are no failed students to retry for " + Store.scopeLabel(scope)
+        return null
+    }
+
+    // ---- claim: the single point that guarantees "at most once" ----
+    private fun claim(id: String, newStatus: String, message: String?, retryExpiry: Boolean = true, cb: (Boolean) -> Unit) {
+        val ref = db().collection("sis_commands").document(id)
+        db().runTransaction { tx ->
+            val snap = tx.get(ref)
+            if (snap.getString("status") != "queued") {
+                false
+            } else {
+                val upd = HashMap<String, Any>()
+                upd["status"] = newStatus
+                upd["updatedAt"] = FieldValue.serverTimestamp()
+                if (newStatus == "accepted") upd["acceptedAt"] = FieldValue.serverTimestamp()
+                else upd["completedAt"] = FieldValue.serverTimestamp()
+                if (message != null) upd["errorMessage"] = message.take(480)
+                tx.update(ref, upd)
+                true
+            }
+        }.addOnSuccessListener { ok -> cb(ok == true) }
+            .addOnFailureListener { e ->
+                val denied = (e as? FirebaseFirestoreException)?.code == FirebaseFirestoreException.Code.PERMISSION_DENIED
+                if (denied && newStatus == "accepted" && retryExpiry) {
+                    // The server refuses to accept an expired command: retire it.
+                    claim(id, "expired", "Command expired before the tablet accepted it", false) { cb(false) }
+                } else {
+                    cb(false)   // stays queued; the next rescan retries until it expires
+                }
+            }
+    }
+
+    private fun finishCommand(id: String, status: String, result: Map<String, Any>?, error: String?) {
+        val m = HashMap<String, Any>()
+        m["status"] = status
+        m["updatedAt"] = FieldValue.serverTimestamp()
+        m["completedAt"] = FieldValue.serverTimestamp()
+        if (result != null) m["result"] = result
+        if (error != null) m["errorMessage"] = error.take(480)
+        db().collection("sis_commands").document(id).update(m)
+    }
+
+    // =====================================================================================
+    // STOP
+    // =====================================================================================
+
+    private fun handleStop(id: String, done: () -> Unit) {
+        val svc = HelperService.instance
+        if (svc == null || !svc.isRunnerBusy()) {
+            finishCommand(id, "completed", mapOf("stopped" to false, "note" to "No job was running"), null)
+            done()
+            return
+        }
+        svc.requestStop()
+        waitUntilIdle(System.currentTimeMillis() + STOP_WAIT_MS) { idle ->
+            if (idle) finishCommand(id, "completed", mapOf("stopped" to true), null)
+            else {
+                recordError("STOP was requested but the runner is still busy")
+                finishCommand(id, "failed", null,
+                    "Stop was requested but the runner is still busy after 20 s. It stops between steps; check the tablet.")
+            }
+            done()
+        }
+    }
+
+    private fun waitUntilIdle(deadline: Long, cb: (Boolean) -> Unit) {
+        val busy = HelperService.instance?.isRunnerBusy() == true
+        when {
+            !busy -> cb(true)
+            System.currentTimeMillis() >= deadline -> cb(false)
+            else -> main.postDelayed({ waitUntilIdle(deadline, cb) }, 500)
+        }
+    }
+
+    // =====================================================================================
+    // START / DRY_RUN
+    // =====================================================================================
+
+    private fun launchJob(id: String, cmd: Map<String, Any?>, dry: Boolean, done: () -> Unit) {
+        val svc = HelperService.instance
+        val tab = num(cmd["tab"]) ?: 1
+        val term = num(cmd["term"]) ?: 0
+        val limit = num(cmd["limit"]) ?: 0
+        val onlyFailed = cmd["onlyFailed"] as? Boolean ?: false
+        val overwrite = cmd["overwrite"] as? Boolean ?: false
+        val job = Job(id, dry)
+        if (svc == null) {
+            job.failBeforeStart("Accessibility service stopped before the job could start")
+            done()
+            return
+        }
+        active = job
+        prefs().edit().putString("active_cmd", id).apply()
+
+        val run = HashMap<String, Any>()
+        run["commandId"] = id
+        run["ownerUid"] = uid
+        run["deviceId"] = deviceId
+        run["schoolId"] = (cmd["schoolId"] as? String) ?: ""
+        run["tab"] = tab
+        run["term"] = term
+        run["scope"] = (cmd["scope"] as? String) ?: ""
+        run["dryRun"] = dry
+        run["limit"] = limit
+        run["onlyFailed"] = onlyFailed
+        run["overwrite"] = overwrite
+        run["status"] = "starting"
+        run["total"] = 0
+        run["processed"] = 0
+        run["okCount"] = 0
+        run["failCount"] = 0
+        run["skipCount"] = 0
+        run["progress"] = 0
+        run["createdAt"] = FieldValue.serverTimestamp()
+        run["updatedAt"] = FieldValue.serverTimestamp()
+
+        // If the network drops between "accepted" and "started", do NOT start the job late.
+        var settled = false
+        val timeout = Runnable {
+            if (!settled) {
+                settled = true
+                job.failBeforeStart("Network lost while starting; the job was not started")
+                done()
+            }
+        }
+        main.postDelayed(timeout, LAUNCH_TIMEOUT_MS)
+
+        val cmdRef = db().collection("sis_commands").document(id)
+        db().collection("sis_runs").document(id).set(run)
+            .addOnSuccessListener {
+                if (settled) return@addOnSuccessListener
+                val running = HashMap<String, Any>()
+                running["status"] = "running"
+                running["updatedAt"] = FieldValue.serverTimestamp()
+                running["startedAt"] = FieldValue.serverTimestamp()
+                running["runId"] = id
+                cmdRef.update(running)
+                    .addOnSuccessListener {
+                        if (settled) return@addOnSuccessListener
+                        settled = true
+                        main.removeCallbacks(timeout)
+                        val err = svc.remoteStart(dry, limit, onlyFailed, tab, term, overwrite, job)
+                        if (err != null) job.failBeforeStart(err)
+                        done()
+                    }
+                    .addOnFailureListener { e ->
+                        if (settled) return@addOnFailureListener
+                        settled = true
+                        main.removeCallbacks(timeout)
+                        job.failBeforeStart("Could not mark the command as running: " + (e.message ?: "error"))
+                        done()
+                    }
+            }
+            .addOnFailureListener { e ->
+                if (settled) return@addOnFailureListener
+                settled = true
+                main.removeCallbacks(timeout)
+                job.failBeforeStart("Could not create the run record: " + (e.message ?: "error"))
+                done()
+            }
+    }
+
+    /** Real progress of the job that the Runner is executing for a remote command. */
+    private class Job(val id: String, val dry: Boolean) : RunListener {
+        @Volatile var finished = false
+        private var total = 0
+        private var processed = 0
+        private var ok = 0
+        private var failed = 0
+        private var skipped = 0
+        private val reasons = LinkedHashMap<String, Int>()
+        private val rows = ArrayList<Int>()
+        private var lastWrite = 0L
+
+        override fun onStarted(total: Int) {
+            synchronized(this) { this.total = total }
+            writeRun("running", null, false)
+        }
+
+        override fun onStudent(row: Int, total: Int, processed: Int, ok: Int, failed: Int, skipped: Int, code: String) {
+            val due = synchronized(this) {
+                this.total = total; this.processed = processed; this.ok = ok; this.failed = failed; this.skipped = skipped
+                val isFailure = !(code == "OK" || code == "SAME" || code == "DRY_OK" || code.startsWith("SKIP"))
+                if (isFailure) {
+                    reasons[code] = (reasons[code] ?: 0) + 1
+                    if (rows.size < 200) rows.add(row)
+                }
+                System.currentTimeMillis() - lastWrite >= PROGRESS_MIN_MS || processed >= total
+            }
+            if (due) writeRun("running", null, false)
+        }
+
+        override fun onFinished(summary: RunSummary) {
+            synchronized(this) {
+                total = summary.total; processed = summary.processed; ok = summary.ok
+                failed = summary.failed; skipped = summary.skipped
+                reasons.clear(); reasons.putAll(summary.reasons)
+                rows.clear(); rows.addAll(summary.failedRows.take(200))
+            }
+            finished = true
+            writeRun(summary.status, summary.error, true)
+            val cmdStatus = when (summary.status) { "completed" -> "completed"; "stopped" -> "stopped"; else -> "failed" }
+            val result = HashMap<String, Any>()
+            result["total"] = summary.total
+            result["processed"] = summary.processed
+            result["ok"] = summary.ok
+            result["failed"] = summary.failed
+            result["skipped"] = summary.skipped
+            result["dryRun"] = dry
+            result["runStatus"] = summary.status
+            finishCommand(id, cmdStatus, result, summary.error)
+            main.post { endJob(summary.error) }
+        }
+
+        /** The job never reached the Runner (or the Runner refused it). */
+        fun failBeforeStart(reason: String) {
+            finished = true
+            writeRun("failed", reason, true)
+            finishCommand(id, "failed", null, reason)
+            main.post { endJob(reason) }
+        }
+
+        /** Keeps "last updated" fresh between students so the dashboard can tell silence from slowness. */
+        fun touch() {
+            if (finished) return
+            val m = HashMap<String, Any>()
+            m["updatedAt"] = FieldValue.serverTimestamp()
+            db0().collection("sis_runs").document(id).update(m)
+        }
+
+        /** SYNC: push the current numbers now. */
+        fun flush() { if (!finished) writeRun("running", null, false) }
+
+        private fun db0() = FirebaseFirestore.getInstance()
+
+        private fun writeRun(status: String, error: String?, terminal: Boolean) {
+            val m = HashMap<String, Any>()
+            synchronized(this) {
+                lastWrite = System.currentTimeMillis()
+                m["status"] = status
+                m["total"] = total
+                m["processed"] = processed
+                m["okCount"] = ok
+                m["failCount"] = failed
+                m["skipCount"] = skipped
+                m["progress"] = if (total > 0) (processed * 100 / total).coerceIn(0, 100) else 0
+                m["failReasons"] = HashMap(reasons)
+                m["failedRows"] = ArrayList(rows)
+            }
+            m["updatedAt"] = FieldValue.serverTimestamp()
+            if (terminal) m["finishedAt"] = FieldValue.serverTimestamp()
+            if (error != null) m["error"] = error.take(280)
+            db0().collection("sis_runs").document(id).update(m)
+        }
+    }
+
+    private fun endJob(error: String?) {
+        active = null
+        prefs().edit().remove("active_cmd").apply()
+        if (error != null) recordError(error) else { lastError = ""; lastErrorAt = 0L }
+        writeHeartbeat()
+    }
+
+    /** After a crash / process kill the previous job cannot still be running: close its records honestly. */
+    private fun recoverInterruptedRun() {
+        val id = prefs().getString("active_cmd", null) ?: return
+        if (active != null || HelperService.instance?.isRunnerBusy() == true) return
+        prefs().edit().remove("active_cmd").apply()
+        val run = HashMap<String, Any>()
+        run["status"] = "interrupted"
+        run["updatedAt"] = FieldValue.serverTimestamp()
+        run["finishedAt"] = FieldValue.serverTimestamp()
+        run["error"] = "The app was restarted while this job was running"
+        db().collection("sis_runs").document(id).update(run)
+        finishCommand(id, "failed", null, "The app was restarted while this job was running")
+        recordError("Previous job was interrupted by an app restart")
+    }
+
+    // =====================================================================================
+    // heartbeat / status
+    // =====================================================================================
+
+    private fun recordError(msg: String) {
+        lastError = msg.take(280)
+        lastErrorAt = System.currentTimeMillis()
+    }
+
+    private fun currentError(): String {
+        if (HelperService.instance == null) return "Accessibility service is OFF"
+        if (lastError.isNotEmpty() && System.currentTimeMillis() - lastErrorAt > ERROR_TTL_MS) { lastError = ""; lastErrorAt = 0L }
+        return lastError
+    }
+
+    private fun statusMap(): HashMap<String, Any>? {
+        val st = device ?: return null
+        if (!st.boundToThisUid) return null
+        val svc = HelperService.instance
+        val tab = svc?.panelTab() ?: 0
+        val term = svc?.panelTerm() ?: 0
+        val scope = if (tab == 2) (if (term in 1..3) "sba$term" else "sba0") else ""
+        val busy = svc?.isRunnerBusy() == true || active != null
+        val state = when {
+            st.status == "locked" -> "locked"
+            !st.approved -> "pending"
+            svc == null -> "error"
+            busy -> "busy"
+            else -> "idle"
+        }
+        val m = HashMap<String, Any>()
+        m["ownerUid"] = uid
+        m["deviceId"] = deviceId
+        m["lastHeartbeat"] = FieldValue.serverTimestamp()
+        m["appVersion"] = DeviceLicense.appVersion(app)
+        m["androidVersion"] = Build.VERSION.RELEASE ?: ""
+        m["model"] = Build.MODEL ?: "Android"
+        m["state"] = state
+        m["accessibilityEnabled"] = svc != null
+        m["remoteLiveEnabled"] = isRemoteLiveEnabled(app)
+        m["runnerBusy"] = busy
+        m["tab"] = tab
+        m["term"] = term
+        m["scope"] = scope
+        m["currentRunId"] = active?.id ?: ""
+        m["currentCommandId"] = active?.id ?: ""
+        m["lastError"] = currentError()
+        m["csvMonthlyCount"] = Store.totalFor(app, false)
+        m["csvSbaCount"] = Store.totalFor(app, true)
+        m["okCount"] = Store.okCountFor(app, scope)
+        m["failCount"] = Store.failCountFor(app, scope)
+        return m
+    }
+
+    private fun statusResult(): Map<String, Any> {
+        val m = statusMap() ?: return mapOf("state" to "pending")
+        val r = HashMap<String, Any>()
+        for (k in listOf("state", "accessibilityEnabled", "remoteLiveEnabled", "runnerBusy", "tab", "term", "scope",
+            "csvMonthlyCount", "csvSbaCount", "okCount", "failCount", "appVersion")) {
+            m[k]?.let { r[k] = it }
+        }
+        return r
+    }
+
+    /** At most one heartbeat write is outstanding, so a long offline period cannot queue a flood. */
+    private fun writeHeartbeat(force: Boolean = false, cb: ((Boolean) -> Unit)? = null) {
+        val m = statusMap()
+        if (m == null) { cb?.invoke(false); return }
+        val now = System.currentTimeMillis()
+        if (!force && hbPending && now - hbPendingSince < 5 * 60_000L) { cb?.invoke(false); return }
+        hbPending = true
+        hbPendingSince = now
+        db().collection("sis_device_status").document(deviceId).set(m)
+            .addOnSuccessListener { hbPending = false; cb?.invoke(true) }
+            .addOnFailureListener { e ->
+                hbPending = false
+                recordError("Status write failed: " + ((e as? FirebaseFirestoreException)?.code?.name ?: (e.message ?: "error")))
+                cb?.invoke(false)
+            }
+    }
+}
