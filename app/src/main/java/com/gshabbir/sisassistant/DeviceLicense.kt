@@ -5,6 +5,7 @@ import android.os.Build
 import android.provider.Settings
 import com.google.android.gms.tasks.Task
 import com.google.android.gms.tasks.Tasks
+import com.google.firebase.FirebaseApp
 import com.google.firebase.Timestamp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.DocumentReference
@@ -71,8 +72,17 @@ object DeviceLicense {
         return user.uid
     }
 
+    /** Which Firebase project this APK was built for (from google-services.json). */
+    private fun projectTag(): String = try {
+        " [Firebase project: " + FirebaseApp.getInstance().options.projectId + "]"
+    } catch (_: Exception) { "" }
+
     private fun friendly(e: Exception): String {
         val m = e.message ?: e.javaClass.simpleName
+        return friendlyBase(e, m) + projectTag()
+    }
+
+    private fun friendlyBase(e: Exception, m: String): String {
         return when {
             m.contains("ADMIN_ONLY_OPERATION", true) || m.contains("OPERATION_NOT_ALLOWED", true) ->
                 "Anonymous sign-in is disabled in Firebase Authentication. Ask the administrator to enable it."
