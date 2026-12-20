@@ -1,6 +1,7 @@
 package com.gshabbir.sisassistant
 
 import android.accessibilityservice.AccessibilityService
+import android.app.KeyguardManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.PixelFormat
@@ -9,6 +10,7 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -88,7 +90,7 @@ class HelperService : AccessibilityService() {
     override fun onInterrupt() { }
 
     override fun onUnbind(intent: Intent?): Boolean {
-        runner?.stop()
+        runner?.stop("accessibility_off")
         RemoteAgent.onAccessibilityChanged(false)
         h.removeCallbacks(tick)
         panel?.let { try { wm?.removeView(it) } catch (_: Exception) { } }
@@ -105,10 +107,17 @@ class HelperService : AccessibilityService() {
     fun panelTerm(): Int = term
 
     /** Cooperative stop; the Runner checks its flag between steps and inside every wait. */
-    fun requestStop() {
-        runner?.stop()
+    fun requestStop(reason: String = "remote_stop") {
+        runner?.stop(reason)
         note("Stop requested remotely")
     }
+
+    /** True when the screen is off or the keyguard is showing: Android then hides other apps from automation. */
+    fun isScreenLockedOrOff(): Boolean = try {
+        val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+        val km = getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
+        !pm.isInteractive || km.isKeyguardLocked
+    } catch (_: Exception) { false }
 
     /**
      * Starts the existing automation engine for a validated remote command. Returns null when the
@@ -252,7 +261,7 @@ class HelperService : AccessibilityService() {
         addWeightedChip(row1, chip("Dry", 0xFFE58E26.toInt()) { doDry() })
         addWeightedChip(row1, chip("\u25B6 5", 0xFF2D7DD2.toInt()) { doRun(5, false, "first 5") })
         addWeightedChip(row1, chip("\u25B6 All", 0xFF2E9E5B.toInt()) { doRun(0, false, "all students") })
-        addWeightedChip(row1, chip("\u25A0 Stop", 0xFFD64545.toInt()) { runner?.stop(); note("Stop requested") })
+        addWeightedChip(row1, chip("\u25A0 Stop", 0xFFD64545.toInt()) { runner?.stop("local_stop"); note("Stop requested") })
         addWeightedChip(row1, chip("Dump", 0xFF5A6B8C.toInt()) { dump(0) })
         addWeightedChip(row1, chip("Log", 0xFF5A6B8C.toInt()) { saveFile(Store.readLog(this), "sis_log_", ".txt") })
         val row2 = LinearLayout(this)
@@ -433,11 +442,26 @@ class HelperService : AccessibilityService() {
         applyState()
     }
 
+    private var closeArmedAt = 0L
+
+    /**
+     * Close (x): needs a second tap within 5 seconds, then stops any running job (a person's stop,
+     * not a failure), hides the panel and turns this Accessibility service OFF. Android never lets an
+     * app switch Accessibility on by itself, so it must be re-enabled manually in Settings.
+     */
     private fun closeAll() {
-        runner?.stop()
+        val now = System.currentTimeMillis()
+        if (now - closeArmedAt > 5000) {
+            closeArmedAt = now
+            note("Tap \u2715 again within 5 seconds to close the panel and turn OFF the Accessibility service")
+            return
+        }
+        closeArmedAt = 0L
+        runner?.stop("local_stop")
         state = 2
         applyState()
-        toast("Panel hidden. Open the app and tap \"Show panel\" to bring it back")
+        toast("Accessibility is turning OFF. To use SIS Assistant again, turn it on in Settings > Accessibility")
+        h.postDelayed({ try { disableSelf() } catch (_: Exception) { } }, 700)
     }
 
     private fun moveBy(dx: Int, dy: Int) {

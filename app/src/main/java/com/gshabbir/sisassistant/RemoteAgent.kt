@@ -183,7 +183,7 @@ object RemoteAgent {
         if (!st.boundToThisUid && csvListener != null) { csvListener?.remove(); csvListener = null }
         if (!st.approved && HelperService.instance?.isRunnerBusy() == true) {
             // Locked / un-approved / expired while a job is running: stop at once.
-            HelperService.instance?.requestStop()
+            HelperService.instance?.requestStop("device_locked")
             recordError("Device was locked or un-approved; the running job was stopped")
         }
         if (before?.approved != st.approved || before?.schoolId != st.schoolId) writeHeartbeat()
@@ -632,7 +632,11 @@ object RemoteAgent {
                 rows.clear(); rows.addAll(summary.failedRows.take(200))
             }
             finished = true
-            writeRun(summary.status, summary.error, true)
+            val why = summary.interruptReason
+            val human = reasonText(why)
+            // A person's stop is not an error; a device interruption or a failure is.
+            val runError = when (summary.status) { "failed" -> summary.error ?: human; "interrupted" -> human; else -> null }
+            writeRun(summary.status, runError, true, why)
             val cmdStatus = when (summary.status) { "completed" -> "completed"; "stopped" -> "stopped"; else -> "failed" }
             val result = HashMap<String, Any>()
             result["total"] = summary.total
@@ -642,8 +646,9 @@ object RemoteAgent {
             result["skipped"] = summary.skipped
             result["dryRun"] = dry
             result["runStatus"] = summary.status
-            finishCommand(id, cmdStatus, result, summary.error)
-            main.post { endJob(summary.error) }
+            if (why != null) result["interruptReason"] = why
+            finishCommand(id, cmdStatus, result, runError ?: human)
+            main.post { endJob(runError) }
         }
 
         /** The job never reached the Runner (or the Runner refused it). */
@@ -667,7 +672,7 @@ object RemoteAgent {
 
         private fun db0() = FirebaseFirestore.getInstance()
 
-        private fun writeRun(status: String, error: String?, terminal: Boolean) {
+        private fun writeRun(status: String, error: String?, terminal: Boolean, interruptReason: String? = null) {
             val m = HashMap<String, Any>()
             synchronized(this) {
                 lastWrite = System.currentTimeMillis()
@@ -684,8 +689,23 @@ object RemoteAgent {
             m["updatedAt"] = FieldValue.serverTimestamp()
             if (terminal) m["finishedAt"] = FieldValue.serverTimestamp()
             if (error != null) m["error"] = error.take(280)
+            if (interruptReason != null) m["interruptReason"] = interruptReason
             db0().collection("sis_runs").document(id).update(m)
         }
+    }
+
+    /** Plain-language explanation of why a run ended early (shown on the dashboard). */
+    private fun reasonText(r: String?): String? = when (r) {
+        "remote_stop" -> "Stopped from the dashboard"
+        "local_stop" -> "Stopped on the tablet"
+        "user_stop" -> "Stopped by the user"
+        "device_locked" -> "Stopped because the administrator locked this device"
+        "accessibility_off" -> "Interrupted: the Accessibility service was turned off"
+        "screen_locked" -> "Interrupted: the tablet screen was locked or turned off"
+        "safety_stop" -> "Safety stop: could not confirm the SIS Search screen"
+        "consecutive_failures" -> "Stopped after 3 consecutive student failures"
+        "exception" -> "Stopped by an internal error"
+        else -> null
     }
 
     private fun endJob(error: String?) {

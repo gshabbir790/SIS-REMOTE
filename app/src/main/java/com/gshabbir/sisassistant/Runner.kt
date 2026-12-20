@@ -20,10 +20,15 @@ interface RunListener {
     fun onFinished(summary: RunSummary)
 }
 
-/** status = completed | stopped | failed (failed = aborted by a safety stop or an internal error). */
+/**
+ * status = completed | stopped (a person asked for it) | interrupted (the device could not continue:
+ * screen locked, Accessibility turned off) | failed (safety stop, repeated student failures, internal error).
+ */
 data class RunSummary(
     val status: String, val total: Int, val processed: Int, val ok: Int, val failed: Int, val skipped: Int,
-    val reasons: Map<String, Int>, val failedRows: List<Int>, val error: String?
+    val reasons: Map<String, Int>, val failedRows: List<Int>, val error: String?,
+    /** Why the run ended early: remote_stop, local_stop, device_locked, accessibility_off, screen_locked, safety_stop, consecutive_failures, exception. */
+    val interruptReason: String? = null
 )
 
 /** Automation: finds each student in the SIS app by Form-B and enters Monthly Test or SBA marks. */
@@ -661,7 +666,16 @@ class Runner(private val svc: HelperService) {
         svc.note("$msg\nexisting ${k.pre} | new ${k.added} | updated ${k.updated} | fail ${k.failed}")
     }
 
-    fun stop() { stopFlag = true }
+    /** Why a stop was requested. The first reason wins. Cleared when a new run starts. */
+    @Volatile var stopReason: String = ""
+
+    /** Stop requested by a person on the tablet panel (default). */
+    fun stop() { stop("user_stop") }
+
+    fun stop(reason: String) {
+        if (stopReason.isEmpty()) stopReason = reason
+        stopFlag = true
+    }
 
     /** Short, temporary glitches that usually succeed on a second try. */
     private fun isTransient(res: String): Boolean =
@@ -728,6 +742,7 @@ class Runner(private val svc: HelperService) {
             return why
         }
         stopFlag = false
+        stopReason = ""
         running = true
         // Full-class Dry Run intentionally ignores the live-run limit.
         val plannedTotal = if (!dry && limit > 0) minOf(limit, list.size) else list.size
@@ -748,6 +763,7 @@ class Runner(private val svc: HelperService) {
             val reasons = LinkedHashMap<String, Int>()
             val failedRows = ArrayList<Int>()
             var abort: String? = null
+            var abortKind: String? = null
             fun tally(index: Int, code: String) {
                 processedN++
                 when {
@@ -765,6 +781,7 @@ class Runner(private val svc: HelperService) {
             try { listener?.onStarted(plannedTotal) } catch (_: Exception) { }
             try {
                 for ((index, s) in list.withIndex()) {
+                    if (!stopFlag && svc.isScreenLockedOrOff()) stop("screen_locked")
                     if (stopFlag) break
                     if (!dry && limit > 0 && completedCount >= limit) break
                     val studentName = s.nameSis.ifBlank { s.nameForm }
@@ -789,10 +806,20 @@ class Runner(private val svc: HelperService) {
                     }
                     var res = process(s, dry)
                     // Only navigation glitches that happen BEFORE anything is saved are retried (see isTransient).
-                    if (!dry && isTransient(res)) {
+                    if (!dry && !stopFlag && isTransient(res)) {
                         Store.log(ctx, "  retrying: $res")
                         Thread.sleep(300)
                         res = process(s, false)
+                    }
+                    // A stop, a locked screen or a disabled Accessibility service ends the step with a UI
+                    // failure that says nothing about the student. It is NOT recorded as a student failure,
+                    // the student keeps its previous status, and a later run re-checks the real SIS value
+                    // before saving (duplicate protection).
+                    if (!stopFlag && svc.isScreenLockedOrOff()) stop("screen_locked")
+                    if (stopFlag && !(res.startsWith("OK") || res.startsWith("SAME") || res.startsWith("DRY:") ||
+                            res.startsWith("SKIP") || res.startsWith("CHECK"))) {
+                        Store.log(ctx, "[$label] ${s.roll} [${s.section}] -> INTERRUPTED ($stopReason); not counted as a student failure")
+                        break
                     }
                     Store.log(ctx, "[$label] ${s.roll} $studentName [${s.section}] -> $res")
                     studentLines.append("${index + 1}. ${s.roll} $studentName [${s.section}]: $res\n")
@@ -806,16 +833,17 @@ class Runner(private val svc: HelperService) {
                             res.startsWith("SKIP:") -> skippedCount++
                             else -> failedCount++
                         }
+                        if (stopFlag) break
                         if (res.contains("SAFETY STOP")) {
                             Store.log(ctx, "DRY RUN ABORTED: unsafe navigation state; no further student opened")
-                            abort = "Safety stop: could not confirm return to the SIS Search screen"
+                            abort = "Safety stop: could not confirm return to the SIS Search screen"; abortKind = "safety_stop"
                             break
                         }
                         // Continue after an individual error only when the next search
                         // screen is visibly confirmed. Never guess the current SIS page.
                         if (!onSearch() && !closeDryRunAndReturnToSearch()) {
                             Store.log(ctx, "DRY RUN ABORTED: Search screen not confirmed after ${s.formB}")
-                            abort = "Safety stop: Search screen not confirmed"
+                            abort = "Safety stop: Search screen not confirmed"; abortKind = "safety_stop"
                             break
                         }
                         continue
@@ -838,7 +866,7 @@ class Runner(private val svc: HelperService) {
                         failStreak++
                         if (failStreak >= 3) {
                             svc.note("Stopped: 3 failures in a row. Check the Log")
-                            abort = "Stopped after 3 consecutive failures"
+                            abort = "Stopped after 3 consecutive failures"; abortKind = "consecutive_failures"
                             break
                         }
                     }
@@ -866,19 +894,27 @@ class Runner(private val svc: HelperService) {
             } catch (e: Exception) {
                 Store.log(ctx, "CRASH: ${e.message}")
                 svc.note("Error: ${e.message}")
-                abort = "Runner exception: ${e.javaClass.simpleName}"
+                abort = "Runner exception: ${e.javaClass.simpleName}"; abortKind = "exception"
             }
+            val reasonNow = stopReason
             val wasStopped = stopFlag && processedN < plannedTotal
             running = false
             strictNoOverwrite = false
+            val deviceSide = reasonNow == "accessibility_off" || reasonNow == "screen_locked" || reasonNow == "app_interrupted"
             val status = when {
                 abort != null -> "failed"
+                wasStopped && deviceSide -> "interrupted"
                 wasStopped -> "stopped"
                 else -> "completed"
             }
+            val why: String? = when {
+                abort != null -> abortKind
+                wasStopped -> if (reasonNow.isEmpty()) "user_stop" else reasonNow
+                else -> null
+            }
             try {
                 listener?.onFinished(
-                    RunSummary(status, plannedTotal, processedN, okN, failN, skipN, reasons, failedRows, abort)
+                    RunSummary(status, plannedTotal, processedN, okN, failN, skipN, reasons, failedRows, abort, why)
                 )
             } catch (_: Exception) { }
         }
