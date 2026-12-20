@@ -196,7 +196,8 @@ $('devRows').onchange=e=>{const s=e.target.closest('select[data-a="assign"]');if
 const deviceAction=guard(async(a,d)=>{
  const b=writeBatch(db),ref=doc(db,'sis_devices',d.id);
  if(a==='approve'||a==='unlock'){
-  if(!d.ownerUid)throw new Error('Bind this device first: it has no verified identity yet.');
+  if(d.pendingUid&&d.pendingUid!==d.ownerUid)throw new Error('A new identity is waiting. Verify the tablet and use Bind first.');
+   if(!d.ownerUid)throw new Error('Bind this device first: it has no verified identity yet.');
   if(!d.schoolId&&!await ask({title:'No school assigned',html:'<p>This device has no school. Approve anyway?</p>'}))return;
   b.update(ref,{allowed:true,status:'active',updatedAt:serverTimestamp()});b.set(auditRef(),auditData(a==='unlock'?'DEVICE_UNLOCK':'DEVICE_APPROVE',d.id,{schoolId:d.schoolId||''}))}
  else if(a==='lock'){
