@@ -102,6 +102,30 @@ object RemoteAgent {
         main.post { if (started) writeHeartbeat() }
     }
 
+    /** Local opt-in: show the full control panel on the tablet even though it is remotely managed. */
+    fun isLocalControlsEnabled(context: Context): Boolean =
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean("local_controls", false)
+
+    fun setLocalControlsEnabled(context: Context, on: Boolean) {
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean("local_controls", on).apply()
+    }
+
+    /** True when this tablet is approved and bound, so the panel shows progress only. */
+    fun isManaged(): Boolean = started && device?.approved == true
+
+    /** Real counters of the job started by a remote command (null when none is running). */
+    data class Progress(
+        val label: String, val dry: Boolean, val total: Int, val processed: Int,
+        val ok: Int, val failed: Int, val skipped: Int
+    )
+
+    fun currentProgress(): Progress? = active?.snapshot()
+
+    /** Short summary of the last remote job, shown on the panel while idle. */
+    @Volatile var lastOutcome: String = ""
+
+    fun idleText(): String = if (lastOutcome.isNotEmpty()) lastOutcome else statusLine()
+
     /** One line for the main screen. */
     fun statusLine(): String {
         if (!started) return "Remote management: starting"
@@ -518,7 +542,9 @@ object RemoteAgent {
         val limit = num(cmd["limit"]) ?: 0
         val onlyFailed = cmd["onlyFailed"] as? Boolean ?: false
         val overwrite = cmd["overwrite"] as? Boolean ?: false
-        val job = Job(id, dry)
+        lastOutcome = ""
+        val label = if (tab == 2) "SBA \u00B7 " + (when (term) { 1 -> "1st Term"; 2 -> "2nd Term"; else -> "Final Term" }) else "Monthly Test"
+        val job = Job(id, dry, label)
         if (svc == null) {
             job.failBeforeStart("Accessibility service stopped before the job could start")
             done()
@@ -596,7 +622,7 @@ object RemoteAgent {
     }
 
     /** Real progress of the job that the Runner is executing for a remote command. */
-    private class Job(val id: String, val dry: Boolean) : RunListener {
+    private class Job(val id: String, val dry: Boolean, val label: String) : RunListener {
         @Volatile var finished = false
         private var total = 0
         private var processed = 0
@@ -606,6 +632,10 @@ object RemoteAgent {
         private val reasons = LinkedHashMap<String, Int>()
         private val rows = ArrayList<Int>()
         private var lastWrite = 0L
+
+        fun snapshot(): Progress = synchronized(this) {
+            Progress(label, dry, total, processed, ok, failed, skipped)
+        }
 
         override fun onStarted(total: Int) {
             synchronized(this) { this.total = total }
@@ -638,6 +668,12 @@ object RemoteAgent {
             // A person's stop is not an error; a device interruption or a failure is.
             val runError = when (summary.status) { "failed" -> summary.error ?: human; "interrupted" -> human; else -> null }
             writeRun(summary.status, runError, true, why)
+            RemoteAgent.lastOutcome = when (summary.status) {
+                "completed" -> "Last job completed: ${summary.ok} OK, ${summary.failed} failed, ${summary.skipped} skipped"
+                "stopped" -> "Last job stopped (${summary.processed}/${summary.total} done)"
+                "interrupted" -> "Last job interrupted: " + (human ?: "")
+                else -> "Last job failed: " + (runError ?: "")
+            }
             val cmdStatus = when (summary.status) { "completed" -> "completed"; "stopped" -> "stopped"; else -> "failed" }
             val result = HashMap<String, Any>()
             result["total"] = summary.total
@@ -655,6 +691,7 @@ object RemoteAgent {
         /** The job never reached the Runner (or the Runner refused it). */
         fun failBeforeStart(reason: String) {
             finished = true
+            RemoteAgent.lastOutcome = "Last job could not start: " + reason
             writeRun("failed", reason, true)
             finishCommand(id, "failed", null, reason)
             main.post { endJob(reason) }

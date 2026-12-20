@@ -89,6 +89,18 @@ class MainActivity : Activity() {
         }
         refreshRemoteBtn()
         root.addView(remoteBtn)
+        val localBtn = Button(this)
+        localBtn.isAllCaps = false
+        fun refreshLocalBtn() {
+            localBtn.text = if (RemoteAgent.isLocalControlsEnabled(this)) "Local control panel: ON (tap to hide)"
+                else "Local control panel: OFF (progress only)"
+        }
+        localBtn.setOnClickListener {
+            RemoteAgent.setLocalControlsEnabled(this, !RemoteAgent.isLocalControlsEnabled(this))
+            refreshLocalBtn()
+        }
+        refreshLocalBtn()
+        root.addView(localBtn)
         addButton("Reset progress...") {
             val items = arrayOf("Monthly Test", "SBA - 1st Term", "SBA - 2nd Term", "SBA - Final Term")
             val scopes = arrayOf("", "sba1", "sba2", "sba3")

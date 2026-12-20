@@ -61,6 +61,16 @@ class HelperService : AccessibilityService() {
     private var actionBox: LinearLayout? = null
     private var overwriteChip: TextView? = null
 
+    // Progress-only view used while the tablet is remotely managed
+    private var tabsBox: LinearLayout? = null
+    private var remoteBox: LinearLayout? = null
+    private var remoteLine1: TextView? = null
+    private var remoteLine2: TextView? = null
+    private var barFill: View? = null
+    private var barRest: View? = null
+    private var remoteStopChip: TextView? = null
+    private var remoteShown = false
+
     private val tick = object : Runnable {
         override fun run() { updateStatus(); h.postDelayed(this, 1000) }
     }
@@ -245,6 +255,7 @@ class HelperService : AccessibilityService() {
         tabSba = ts
         addWeightedChip(tabs, tm, 1.2f)
         addWeightedChip(tabs, ts, 0.8f)
+        tabsBox = tabs
 
         // ---- SBA term selector (only visible on the SBA tab) ----
         val tr = LinearLayout(this)
@@ -294,7 +305,53 @@ class HelperService : AccessibilityService() {
         full.addView(noteTv)
         full.addView(tabs)
         full.addView(tr)
+        // ---- progress-only view (shown instead of tabs/actions while remotely managed) ----
+        val rbox = LinearLayout(this)
+        rbox.orientation = LinearLayout.VERTICAL
+        rbox.minimumWidth = dp(230)
+        rbox.visibility = View.GONE
+        val r1 = TextView(this)
+        r1.setTextColor(0xFFFFFFFF.toInt())
+        r1.textSize = 13f
+        r1.setPadding(0, dp(2), 0, dp(4))
+        remoteLine1 = r1
+        val track = LinearLayout(this)
+        track.orientation = LinearLayout.HORIZONTAL
+        track.weightSum = 100f
+        val tbg = GradientDrawable()
+        tbg.setColor(0xFF3B4A66.toInt())
+        tbg.cornerRadius = dp(6).toFloat()
+        track.background = tbg
+        val fill = View(this)
+        val fbg = GradientDrawable()
+        fbg.setColor(0xFF2E9E5B.toInt())
+        fbg.cornerRadius = dp(6).toFloat()
+        fill.background = fbg
+        val rest = View(this)
+        track.addView(fill, LinearLayout.LayoutParams(0, dp(10), 0f))
+        track.addView(rest, LinearLayout.LayoutParams(0, dp(10), 100f))
+        barFill = fill
+        barRest = rest
+        val r2 = TextView(this)
+        r2.setTextColor(0xFFB8C4D9.toInt())
+        r2.textSize = 12f
+        r2.setPadding(0, dp(4), 0, 0)
+        remoteLine2 = r2
+        val stopRow = LinearLayout(this)
+        stopRow.orientation = LinearLayout.HORIZONTAL
+        stopRow.setPadding(0, dp(6), 0, 0)
+        val stopChip = chip("\u25A0 Stop", 0xFFD64545.toInt()) { runner?.stop("local_stop"); note("Stop requested") }
+        stopChip.visibility = View.GONE
+        remoteStopChip = stopChip
+        stopRow.addView(stopChip)
+        rbox.addView(r1)
+        rbox.addView(track, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        rbox.addView(r2)
+        rbox.addView(stopRow)
+        remoteBox = rbox
+
         full.addView(actions)
+        full.addView(rbox)
         fullBox = full
 
         // ---- small round button on the screen edge ----
@@ -494,9 +551,62 @@ class HelperService : AccessibilityService() {
     }
 
     // ---------------- status ----------------
+    private fun remoteMode(): Boolean = RemoteAgent.isManaged() && !RemoteAgent.isLocalControlsEnabled(this)
+
+    private fun setBar(pct: Int) {
+        val f = barFill?.layoutParams as? LinearLayout.LayoutParams ?: return
+        val r = barRest?.layoutParams as? LinearLayout.LayoutParams ?: return
+        val v = pct.coerceIn(0, 100)
+        if (f.weight.toInt() == v) return
+        f.weight = v.toFloat()
+        r.weight = (100 - v).toFloat()
+        barFill?.layoutParams = f
+        barRest?.layoutParams = r
+    }
+
+    private fun updateRemoteBox() {
+        val pr = RemoteAgent.currentProgress()
+        val busy = runner?.running == true
+        if (pr != null) {
+            val pct = if (pr.total > 0) pr.processed * 100 / pr.total else 0
+            remoteLine1?.text = pr.label + (if (pr.dry) " \u00B7 DRY RUN" else " \u00B7 LIVE") + "   " + pct + "%"
+            setBar(pct)
+            remoteLine2?.text = "${pr.processed}/${pr.total} students \u00B7 OK ${pr.ok} \u00B7 Failed ${pr.failed} \u00B7 Skipped ${pr.skipped}"
+        } else if (busy) {
+            remoteLine1?.text = "Working\u2026"
+            setBar(0)
+            remoteLine2?.text = ""
+        } else {
+            remoteLine1?.text = RemoteAgent.idleText()
+            setBar(0)
+            remoteLine2?.text = "Waiting for commands from the dashboard"
+        }
+        remoteStopChip?.visibility = if (busy) View.VISIBLE else View.GONE
+    }
+
+    /** Swaps between the progress-only view (remotely managed) and the full local panel. */
+    private fun applyRemoteMode(remote: Boolean) {
+        if (remote) {
+            tabsBox?.visibility = View.GONE
+            termRow?.visibility = View.GONE
+            actionBox?.visibility = View.GONE
+            remoteBox?.visibility = View.VISIBLE
+            updateRemoteBox()
+            remoteShown = true
+        } else if (remoteShown) {
+            remoteShown = false
+            tabsBox?.visibility = View.VISIBLE
+            remoteBox?.visibility = View.GONE
+            refreshUi()
+        }
+    }
+
     private fun updateStatus() {
+        val remote = remoteMode()
         val t: String
-        if (tab == 0) {
+        if (remote) {
+            t = "SIS Assistant \u00B7 Remote"
+        } else if (tab == 0) {
             t = "SIS Assistant"
         } else if (tab == 2 && term == 0) {
             t = "SBA  (choose a term)"
@@ -507,6 +617,7 @@ class HelperService : AccessibilityService() {
             t = "$label  $ok/${Store.total(this)} OK" + (if (fail > 0) "  \u2022 $fail FAIL" else "")
         }
         statusView?.text = t
+        applyRemoteMode(remote)
         val nv = noteView ?: return
         if (noteText.isNotEmpty()) {
             nv.text = noteText
