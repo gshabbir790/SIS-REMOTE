@@ -338,7 +338,7 @@ service cloud.firestore {
           && o.ownerUid == request.auth.uid
           && n.diff(o).affectedKeys().hasOnly(
                ['status', 'total', 'processed', 'okCount', 'failCount', 'skipCount', 'progress', 'failReasons',
-                'failedRows', 'updatedAt', 'finishedAt', 'error', 'stage'])
+                'failedRows', 'updatedAt', 'finishedAt', 'error', 'stage', 'interruptReason'])
           && validRunTransition(o.status, n.status)
           && n.updatedAt == request.time
           && (!(n.status in ['completed', 'failed', 'stopped', 'interrupted']) || n.finishedAt == request.time)
@@ -347,6 +347,7 @@ service cloud.firestore {
           && nonNegInt(n.okCount) && nonNegInt(n.failCount) && nonNegInt(n.skipCount)
           && n.progress is int && n.progress >= 0 && n.progress <= 100
           && (!('error' in n) || shortString(n.error, 300))
+          && (!('interruptReason' in n) || shortString(n.interruptReason, 40))
           && (!('failReasons' in n) || (n.failReasons is map && n.failReasons.size() <= 30))
           && (!('failedRows' in n) || (n.failedRows is list && n.failedRows.size() <= 200));
       }
