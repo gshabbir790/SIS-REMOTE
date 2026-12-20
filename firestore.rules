@@ -113,7 +113,8 @@ service cloud.firestore {
         return isAdmin()
           && n.keys().hasOnly(['deviceId', 'model', 'androidVersion', 'appVersion', 'status', 'allowed',
                                'ownerUid', 'pendingUid', 'registeredAt', 'schoolId', 'expiry', 'updatedAt',
-                               'lastSeen'])
+                               'lastSeen', 'approvedAt', 'adminLabel', 'adminNote'])
+          && !n.diff(o).affectedKeys().hasAny(['approvedAt', 'adminLabel', 'adminNote'])
           && n.deviceId == o.deviceId
           && n.status in ['pending', 'active', 'locked']
           && n.allowed is bool
