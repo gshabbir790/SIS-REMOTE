@@ -27,6 +27,7 @@ import java.util.concurrent.TimeUnit
  */
 object DeviceLicense {
     private val io = Executors.newSingleThreadExecutor()
+    @Volatile private var lastStep = ""
 
     data class Result(val allowed: Boolean, val message: String, val deviceId: String)
 
@@ -66,6 +67,7 @@ object DeviceLicense {
     /** Signs in anonymously (once; the session survives restarts) and returns the UID. */
     fun ensureAuth(): String {
         val auth = FirebaseAuth.getInstance()
+        lastStep = "sign-in"
         auth.currentUser?.let { return it.uid }
         val user = await(auth.signInAnonymously()).user
             ?: throw IllegalStateException("Anonymous sign-in returned no user")
@@ -79,7 +81,7 @@ object DeviceLicense {
 
     private fun friendly(e: Exception): String {
         val m = e.message ?: e.javaClass.simpleName
-        return friendlyBase(e, m) + projectTag()
+        return friendlyBase(e, m) + projectTag() + (if (lastStep.isNotEmpty()) " [step: $lastStep]" else "")
     }
 
     private fun friendlyBase(e: Exception, m: String): String {
@@ -94,7 +96,7 @@ object DeviceLicense {
     fun describeError(e: Exception): String = friendly(e)
 
     private fun readDevice(ref: DocumentReference): DocumentSnapshot? =
-        try { await(ref.get()) } catch (e: Exception) { if (isDenied(e)) null else throw e }
+        try { lastStep = "read sis_devices"; await(ref.get()) } catch (e: Exception) { if (isDenied(e)) null else throw e }
 
     /**
      * Creates the pending record on first run, or asks for a re-bind when the record belongs to
@@ -118,13 +120,13 @@ object DeviceLicense {
             val owner = snap.getString("ownerUid") ?: ""
             val pending = snap.getString("pendingUid") ?: ""
             if (owner != uid && pending != uid) {
-                await(ref.update("pendingUid", uid))
+                lastStep = "claim pendingUid"; await(ref.update("pendingUid", uid))
                 snap = readDevice(ref)
             }
         }
         if (snap == null) {
             // Record exists but is not ours: ask the administrator to bind this UID.
-            try { await(ref.update("pendingUid", uid)) } catch (e: Exception) { if (!isDenied(e)) throw e }
+            try { lastStep = "claim pendingUid"; await(ref.update("pendingUid", uid)) } catch (e: Exception) { if (!isDenied(e)) throw e }
             snap = readDevice(ref)
         } else if (!snap.exists()) {
             val data = hashMapOf<String, Any>(
@@ -137,6 +139,7 @@ object DeviceLicense {
                 "ownerUid" to uid,
                 "registeredAt" to FieldValue.serverTimestamp()
             )
+            lastStep = "create device record"
             try { await(ref.set(data)) } catch (e: Exception) { if (!isDenied(e)) throw e }
             snap = readDevice(ref)
         }
@@ -192,6 +195,7 @@ object DeviceLicense {
         return try {
             ensureAuth()
             val db = FirebaseFirestore.getInstance()
+            lastStep = "read sis_config"
             val cfg = await(db.collection("sis_config").document("app").get())
             if (!cfg.exists()) return Result(false, "Configuration: sis_config/app is missing.", id)
             val required = cfg.getBoolean("licenseRequired") ?: true
