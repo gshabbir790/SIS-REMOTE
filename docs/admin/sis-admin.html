@@ -21,7 +21,7 @@ button:disabled{opacity:.45;cursor:not-allowed}
 button.ok{background:var(--ok)}button.danger{background:var(--bad)}button.warn{background:var(--warn)}button.ghost{background:#e8eef8;color:var(--ink)}
 .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}.end{justify-content:flex-end}
 input{min-width:0;flex:1 1 160px}
-input[type=checkbox]{flex:0 0 auto;width:22px;height:22px;min-height:0;padding:0;margin:0}select{flex:1 1 150px}
+input[type=checkbox]{flex:0 0 auto;width:22px;height:22px;min-height:0;padding:0;margin:0}select{flex:1 1 150px;min-width:0;max-width:100%;text-overflow:ellipsis}
 .scroll{overflow-x:auto}
 table{border-collapse:collapse;width:100%;font-size:14px}td,th{text-align:left;padding:9px 8px;border-bottom:1px solid var(--line);vertical-align:top}
 th{font-size:12px;color:var(--mut);text-transform:uppercase;letter-spacing:.03em}
@@ -40,6 +40,8 @@ dialog{border:0;border-radius:14px;padding:16px;max-width:min(560px,94vw);width:
 dialog::backdrop{background:#0008}
 dialog input{width:100%;margin:4px 0 10px}
 code{font-size:12px;word-break:break-all}
+.feed{max-height:220px;overflow:auto;font-size:13px;border:1px solid var(--line);border-radius:10px;padding:4px 8px;margin-top:6px}
+.ev{display:flex;gap:8px;padding:4px 0;border-bottom:1px solid var(--line)}.ev:last-child{border:0}.ev i{font-style:normal;color:var(--mut);flex:0 0 74px}.ev.ok b{color:var(--ok)}.ev.bad b{color:var(--bad)}.ev.warn b{color:var(--warn)}.ev.info b{color:var(--info)}
 @media(max-width:720px){
  .rt thead{display:none}.rt tr{display:block;border:1px solid var(--line);border-radius:10px;margin:8px 0;padding:6px}
  .rt td{display:flex;justify-content:space-between;gap:10px;border:0;padding:5px 6px;text-align:right}
@@ -80,7 +82,7 @@ code{font-size:12px;word-break:break-all}
 <div class="summary" id="jobSummary" style="margin-top:10px"></div>
 <div class="row" style="margin-top:12px">
  <button id="bStatus" class="ghost">STATUS</button><button id="bSync" class="ghost">SYNC</button>
- <button id="bDry" class="warn">DRY RUN</button><button id="bStart" class="ok">START</button><button id="bStop" class="danger">STOP</button>
+ <button id="bDry" class="warn">DRY RUN</button><button id="bStart" class="ok">START</button><button id="bPause" class="warn">PAUSE</button><button id="bResume" class="ok">RESUME</button><button id="bStop" class="danger">STOP</button>
 </div><p class="muted" id="ctlWhy"></p></div>
 <div class="card"><h3>Send student CSV to the tablet</h3>
 <p class="muted">The file travels through Firebase only until the tablet imports it; then it is erased from the server. This page shows counts only, never student names.</p>
@@ -128,9 +130,11 @@ const auth=getAuth(app),db=getFirestore(app),$=id=>document.getElementById(id);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const ONLINE_MS=150000,STALE_RUN_MS=90000;
 const TERM=['','Term 1','Term 2','Final Term'];
+const STAGE={starting:'Starting student',search_screen:'Opening search screen',searching:'Searching student',opening_record:'Opening student record',verifying_identity:'Verifying student identity',selecting_term:'Selecting term',selecting_month:'Selecting year and month',marks:'Checking existing marks and entering data',saving:'Saving',verifying_save:'Verifying saved record',returning:'Returning to search',paused:'Paused',resuming:'Resuming: re-checking the SIS screen'};
 const STOPTXT={remote_stop:'Stopped from the dashboard',local_stop:'Stopped on the tablet',user_stop:'Stopped by the user',device_locked:'Stopped because the administrator locked the device',accessibility_off:'Interrupted: the Accessibility service was turned off',screen_locked:'Interrupted: the tablet screen was locked or turned off',safety_stop:'Safety stop: the SIS Search screen could not be confirmed',consecutive_failures:'Stopped after 3 consecutive student failures',exception:'Stopped by an internal error',navigation:'Could not open the SIS app and reach Students > Search Students'};
 const REASON={NAME_MISMATCH:'Student name on SIS differs from CSV',FORMB_MISMATCH:'Form-B on SIS differs from CSV',STUDENT_NOT_FOUND:'Student not found in SIS search',INVALID_MARK:'Invalid or out-of-range mark',OVERWRITE_BLOCKED:'Existing value, Overwrite is OFF',TERM_NOT_OPEN:'Term not open in SIS',SEARCH_FAILED:'SIS search screen problem',SCREEN_NAVIGATION:'SIS screen navigation problem',SIS_REJECTED:'SIS rejected the save',OUTCOME_UNKNOWN:'Outcome unknown after save (verify manually)',SAFETY_STOP:'Safety stop',FAILED_OTHER:'Other failure'};
 let csvText='',csvMeta=null,transfers=[];
+const events={},evUnsub={};
 let me=null,schools=[],devices=[],statuses={},runs=[],commands=[],audits=[],config={},unsubs=[],sweepTried=new Set(),raf=0,tab='overview';
 
 const notice=s=>{$('notice').textContent=s||''};
@@ -148,7 +152,7 @@ const scopeLabel=r=>r.tab===2?'SBA – '+(TERM[r.term]||'?'):'Monthly Test';
 $('loginBtn').onclick=async()=>{try{await signInWithEmailAndPassword(auth,$('email').value.trim(),$('password').value);$('loginErr').textContent=''}catch(e){$('loginErr').textContent=e.message}};
 $('logout').onclick=$('deniedOut').onclick=()=>signOut(auth);
 onAuthStateChanged(auth,async u=>{
- unsubs.forEach(f=>f());unsubs=[];me=null;
+ unsubs.forEach(f=>f());unsubs=[];me=null;Object.values(evUnsub).forEach(f=>f());Object.keys(evUnsub).forEach(k=>{delete evUnsub[k];delete events[k]});
  $('denied').querySelector('h2').textContent='Not authorized';$('denied').querySelector('p').textContent='This account is signed in but is not an active SIS administrator.';
  $('login').classList.toggle('hide',!!u);$('app').classList.add('hide');$('denied').classList.add('hide');
  if(!u)return;
@@ -184,7 +188,8 @@ setInterval(()=>{if(me)dirty()},15000);
 const hb=d=>ms(statuses[d.id]?.lastHeartbeat);
 const online=d=>hb(d)>0&&Date.now()-hb(d)<ONLINE_MS;
 const approved=d=>d.allowed===true&&d.status==='active'&&!!d.ownerUid;
-const activeRun=id=>runs.find(r=>r.deviceId===id&&(r.status==='starting'||r.status==='running'));
+const LIVE=['starting','running','paused'];
+const activeRun=id=>runs.find(r=>r.deviceId===id&&LIVE.includes(r.status));
 function approvalTag(d){if(d.status==='locked')return tagc('Locked','bad');if(!d.ownerUid)return tagc('Waiting for binding','warn');if(!approved(d))return tagc('Waiting for approval','warn');return tagc('Approved','ok')}
 function activityTag(d){if(!online(d))return tagc('Offline','off');const s=statuses[d.id]||{};return({busy:tagc('Busy','info'),error:tagc('Error','bad'),locked:tagc('Locked','bad'),pending:tagc('Waiting approval','warn')})[s.state]||tagc('Idle','ok')}
 function blockReason(d){
@@ -197,7 +202,7 @@ function blockReason(d){
 function renderAll(){renderStats();renderDevices();renderControl();renderLive();renderHistory();renderAudit();renderSchools()}
 function renderStats(){
  const on=devices.filter(online).length,act=devices.filter(approved).length,lock=devices.filter(d=>d.status==='locked').length,pend=devices.filter(d=>d.status!=='locked'&&!approved(d)).length;
- const rr=runs.filter(r=>r.status==='starting'||r.status==='running').length,cc=runs.filter(r=>r.status==='completed').length,ff=runs.filter(r=>r.status==='failed'||r.status==='interrupted').length;
+ const rr=runs.filter(r=>LIVE.includes(r.status)).length,cc=runs.filter(r=>r.status==='completed').length,ff=runs.filter(r=>r.status==='failed'||r.status==='interrupted').length;
  const S=[['Total schools',schools.length],['Total devices',devices.length],['Active devices',act],['Pending approval',pend],['Locked devices',lock],['Online devices',on],['Running jobs',rr],['Completed jobs',cc],['Failed jobs',ff]];
  $('stats').innerHTML=S.map(([l,v])=>`<div class="card stat" style="margin:0"><b>${v}</b><span>${l}</span></div>`).join('')}
 function deviceRowsBusy(){const a=document.activeElement;return a&&a.tagName==='SELECT'&&$('devRows').contains(a)}
@@ -250,6 +255,7 @@ function renderControl(){
  const run=d&&activeRun(d.id);
  let startWhy=why||(needTerm?'Select an SBA term.':'')||(run?'A job is already running on this device.':'')||(d&&s.accessibilityEnabled===false?'Accessibility service is OFF on the tablet.':'')||(d&&s.remoteLiveEnabled===false?'Live uploads are switched OFF on the tablet. Ask the tablet owner to enable “Remote live uploads”, then send STATUS.':'');
  let dryWhy=why||(needTerm?'Select an SBA term.':'')||(run?'A job is already running on this device.':'')||(d&&s.accessibilityEnabled===false?'Accessibility service is OFF on the tablet.':'');
+ $('bPause').disabled=!!why||!run||run.status==='paused'||run.status==='starting';$('bResume').disabled=!!why||!run||run.status!=='paused';
  $('bStatus').disabled=$('bSync').disabled=!!why;$('bDry').disabled=!!dryWhy;$('bStart').disabled=!!startWhy;$('bStop').disabled=!!why;
  $('ctlWhy').textContent=!d?'':(why||startWhy||dryWhy||'');
  renderCsv(d,why);
@@ -280,6 +286,12 @@ $('bStart').onclick=guard(async()=>{const d=needDevice(),p=jobParams('START'),c=
 $('bStop').onclick=guard(async()=>{const d=needDevice(),r=activeRun(d.id);
  if(!await ask({title:'STOP',danger:true,okText:'Send STOP',html:`<p>Stop the current job on <code>${esc(d.id)}</code>? Students already saved stay saved; the job will be marked <b>stopped</b>, not completed.</p>`}))return;
  await send(d,'STOP',r?{runId:r.id}:{},{runId:r?r.id:''})});
+$('bPause').onclick=guard(async()=>{const d=needDevice(),r=activeRun(d.id);if(!r)throw new Error('No job is running on this device.');
+ if(!await ask({title:'PAUSE',okText:'Send PAUSE',html:'<p>The job will pause <b>after the current student is finished</b>. Nothing is left half-done. You can resume or stop it afterwards.</p>'}))return;
+ await send(d,'PAUSE',{runId:r.id},{runId:r.id})});
+$('bResume').onclick=guard(async()=>{const d=needDevice(),r=activeRun(d.id);if(!r||r.status!=='paused')throw new Error('The job is not paused.');
+ if(!await ask({title:'RESUME',okText:'Send RESUME',html:'<p>The tablet will re-check that the SIS Search Students screen is open, then continue with the next student.</p>'}))return;
+ await send(d,'RESUME',{runId:r.id},{runId:r.id})});
 function sumHtml(d,p){return`<div class="summary">Device: <code>${esc(d.id)}</code><br>School: ${esc(schoolName(d.schoolId))} (${esc(d.schoolId)})<br>Scope: ${esc(scopeLabel(p))}<br>Students: ${p.dryRun?'all':p.onlyFailed?'failed only':p.limit?'first '+p.limit:'all'}<br>Overwrite: ${p.overwrite?'ON':'OFF'}</div>`}
 
 /* ---- student CSV transfer ---- */
@@ -333,22 +345,37 @@ function ask({title,html,phrases=[],okText='Confirm',danger=false}){
 function info(title,html){const d=$('dlg');d.innerHTML=`<h3>${esc(title)}</h3><div>${html}</div><div class="row end"><button class="ghost" id="dlgNo">Close</button></div>`;$('dlgNo').onclick=()=>d.close();d.showModal()}
 
 /* ---- live monitoring ---- */
-function runCard(r,stopBtn){
+const fmtDur=t=>{const s=Math.max(0,Math.round(t/1000));const h=Math.floor(s/3600),m=Math.floor(s%3600/60);return h?`${h}h ${m}m`:m?`${m}m ${s%60}s`:`${s}s`};
+function watchEvents(id){if(evUnsub[id])return;evUnsub[id]=onSnapshot(query(collection(db,'sis_runs',id,'events'),orderBy('at','desc'),limit(40)),sn=>{events[id]=sn.docs.map(d=>({...d.data(),id:d.id}));dirty()},e=>notice('Activity feed error: '+e.code))}
+const evCls=t=>({student_ok:'ok',student_same:'info',student_skipped:'warn',student_failed:'bad',job_started:'info',job_paused:'warn',job_resumed:'info',job_completed:'ok',job_stopped:'warn',job_interrupted:'bad',job_failed:'bad'})[t]||'info';
+function feedHtml(id){const ev=events[id]||[];
+ return`<p class="muted" style="margin:10px 0 0">Activity</p><div class="feed">${ev.map(e=>`<div class="ev ${evCls(e.type)}"><i>${ms(e.at)?new Date(ms(e.at)).toLocaleTimeString():'…'}</i><b>${esc(e.text)}${e.code&&REASON[e.code]?' · '+esc(REASON[e.code]):''}</b></div>`).join('')||'<span class="muted">No activity yet.</span>'}</div>`}
+function runCard(r,ctl){
  const total=r.total||0,proc=r.processed||0,pend=Math.max(total-proc,0),pct=Math.max(0,Math.min(100,Number(r.progress)||0));
- const stale=(r.status==='starting'||r.status==='running')&&Date.now()-ms(r.updatedAt)>STALE_RUN_MS;
- const st={starting:['Starting','info'],running:['Running','info'],completed:['Completed','ok'],stopped:['Stopped','warn'],failed:['Failed','bad'],interrupted:['Interrupted','bad']}[r.status]||[r.status,'off'];
- return`<div class="job"><div class="row" style="justify-content:space-between"><div><b>${esc(scopeLabel(r))}</b> · ${r.dryRun?tagc('DRY RUN','info'):tagc('LIVE','warn')} ${tagc(st[0],st[1])} ${stale?tagc('Tablet silent for '+Math.round((Date.now()-ms(r.updatedAt))/1000)+'s: offline, asleep or app closed (the job may still be running on the tablet)','bad'):''}</div>${stopBtn?`<div class="row"><button class="danger" data-stop="${esc(r.id)}">STOP</button>${stale?`<button class="ghost" data-int="${esc(r.id)}">Mark interrupted</button>`:''}</div>`:''}</div>
- <div class="bar ${r.dryRun?'dry':''}" style="margin:10px 0"><i style="width:${pct}%"></i></div>
- <div class="kv"><div><span>Job ID</span><code>${esc(r.id)}</code></div><div><span>Device</span><code>${esc(r.deviceId)}</code></div><div><span>School</span>${esc(schoolName(r.schoolId))}</div><div><span>Total</span>${total}</div><div><span>Processed</span>${proc} (${pct}%)</div><div><span>Successful</span>${r.okCount||0}</div><div><span>Failed</span>${r.failCount||0}</div><div><span>Skipped</span>${r.skipCount||0}</div><div><span>Pending</span>${pend}</div><div><span>Started</span>${esc(fmt(r.createdAt))}</div><div><span>Last updated</span>${esc(fmt(r.updatedAt))}</div></div>
- ${r.interruptReason&&r.status!=='failed'?`<div class="summary" style="margin-top:8px">${esc(STOPTXT[r.interruptReason]||r.interruptReason)}</div>`:''}${r.error?`<div class="warnbox">Error: ${esc(r.error)}</div>`:''}${failHtml(r)}</div>`}
+ const live=LIVE.includes(r.status),stale=live&&Date.now()-ms(r.updatedAt)>STALE_RUN_MS;
+ const st={starting:['Starting','info'],running:['Running','info'],paused:['Paused','warn'],completed:['Completed','ok'],stopped:['Stopped','warn'],failed:['Failed','bad'],interrupted:['Interrupted','bad']}[r.status]||[r.status,'off'];
+ const same=r.sameCount||0,okOnly=Math.max((r.okCount||0)-same,0);
+ const t0=ms(r.createdAt),t1=live?Date.now():(ms(r.finishedAt)||ms(r.updatedAt));
+ const eta=(r.status==='running'&&proc>=3&&total>proc&&t0)?fmtDur((Date.now()-t0)/proc*(total-proc)):'–';
+ const dv=devices.find(x=>x.id===r.deviceId),sv=statuses[r.deviceId]||{},on=dv&&online(dv);
+ const cur=live&&r.currentRow?`<div class="summary" style="margin-bottom:8px"><b>Student #${esc(r.currentRow)}</b> of ${total} · ${esc(STAGE[r.stage]||(r.stage?r.stage:'…'))}${r.rowStartedAt?' · '+fmtDur(Date.now()-ms(r.rowStartedAt))+' on this student':''}</div>`:'';
+ const btns=ctl?`<div class="row">${r.status==='paused'?`<button class="ok" data-resume="${esc(r.id)}">RESUME</button>`:r.status==='running'?`<button class="warn" data-pause="${esc(r.id)}">PAUSE</button>`:''}<button class="danger" data-stop="${esc(r.id)}">STOP</button>${stale?`<button class="ghost" data-int="${esc(r.id)}">Mark interrupted</button>`:''}</div>`:'';
+ return`<div class="job"><div class="row" style="justify-content:space-between"><div><b>${esc(scopeLabel(r))}</b> · ${r.dryRun?tagc('DRY RUN','info'):tagc('LIVE','warn')} ${tagc(st[0],st[1])} ${stale?tagc('Tablet silent for '+Math.round((Date.now()-ms(r.updatedAt))/1000)+'s: offline, asleep or app closed (the job may still be running on the tablet)','bad'):''}</div>${btns}</div>
+ <div class="bar ${r.dryRun?'dry':''}" style="margin:10px 0"><i style="width:${pct}%"></i></div>${cur}
+ <div class="kv"><div><span>Job ID</span><code>${esc(r.id)}</code></div><div><span>School</span>${esc(schoolName(r.schoolId))}</div><div><span>Device</span><code>${esc(r.deviceId)}</code> ${dv?(on?tagc('Online','ok'):tagc('Offline','off')):''}</div><div><span>Accessibility</span>${on?(sv.accessibilityEnabled?'ON':'OFF'):'–'}</div><div><span>Last heartbeat</span>${esc(dv&&hb(dv)?new Date(hb(dv)).toLocaleTimeString():'–')}</div><div><span>Progress</span>${proc} / ${total} (${pct}%)</div><div><span>Successful</span>${okOnly}</div><div><span>Already entered</span>${same}</div><div><span>Failed</span>${r.failCount||0}</div><div><span>Skipped</span>${r.skipCount||0}</div><div><span>Remaining</span>${pend}</div><div><span>Started</span>${esc(fmt(r.createdAt))}</div><div><span>Elapsed</span>${t0?fmtDur(t1-t0):'–'}</div><div><span>Est. time remaining</span>${eta}</div><div><span>Last updated</span>${esc(fmt(r.updatedAt))}</div></div>
+ ${r.interruptReason&&r.status!=='failed'?`<div class="summary" style="margin-top:8px">${esc(STOPTXT[r.interruptReason]||r.interruptReason)}</div>`:''}${r.error?`<div class="warnbox">Error: ${esc(r.error)}</div>`:''}${failHtml(r)}${feedHtml(r.id)}</div>`}
 function failHtml(r){const f=r.failReasons||{},k=Object.keys(f);if(!k.length)return'';return`<p class="muted" style="margin:8px 0 2px">Failure reasons</p><div>${k.map(c=>`${tagc((REASON[c]||c)+': '+f[c],'bad')} `).join('')}</div>${(r.failedRows||[]).length?`<p class="muted">CSV row positions that failed: ${esc((r.failedRows||[]).join(', '))}</p>`:''}`}
 function renderLive(){
- const act=runs.filter(r=>r.status==='starting'||r.status==='running'),rec=runs.filter(r=>!(r.status==='starting'||r.status==='running')).slice(0,3);
+ const act=runs.filter(r=>LIVE.includes(r.status)),rec=runs.filter(r=>!LIVE.includes(r.status)).slice(0,3);
+ act.concat(rec).forEach(r=>watchEvents(r.id));
  $('liveJobs').innerHTML=(act.map(r=>runCard(r,true)).join('')||'<p class="muted">No job is running right now.</p>')+(rec.length?'<h3>Most recent finished</h3>'+rec.map(r=>runCard(r,false)).join(''):'');
  const cs={queued:'info',accepted:'info',running:'info',completed:'ok',stopped:'warn',failed:'bad',rejected:'bad',expired:'off'};
  $('cmdRows').innerHTML=commands.slice(0,40).map(c=>`<tr><td data-l="Command"><code>${esc(short(c.id))}</code></td><td data-l="Type">${esc(c.type)}${c.type==='START'||c.type==='DRY_RUN'?' · '+esc(c.tab===2?'SBA '+(TERM[c.term]||''):'Monthly'):''}</td><td data-l="Device"><code>${esc(c.deviceId)}</code></td><td data-l="Status">${tagc(c.status,cs[c.status]||'off')}</td><td data-l="Created">${esc(fmt(c.createdAt))}</td><td data-l="Result">${esc(c.errorMessage||(c.result?Object.entries(c.result).map(([k,v])=>k+'='+v).join(' '):'–'))}</td></tr>`).join('')||'<tr><td colspan="6">No commands yet.</td></tr>'}
 $('liveJobs').onclick=guard(async e=>{
- const s=e.target.closest('[data-stop]'),i=e.target.closest('[data-int]');
+ const s=e.target.closest('[data-stop]'),i=e.target.closest('[data-int]'),pa=e.target.closest('[data-pause]'),re=e.target.closest('[data-resume]');
+ if(pa||re){const r=runs.find(x=>x.id===(pa||re).dataset[pa?'pause':'resume']),d=devices.find(x=>x.id===r.deviceId);if(!d)return;const w=blockReason(d);if(w)throw new Error(w);
+  if(!await ask({title:pa?'PAUSE':'RESUME',okText:pa?'Send PAUSE':'Send RESUME',html:pa?'<p>The job will pause after the current student is finished.</p>':'<p>The tablet will re-check the SIS screen, then continue.</p>'}))return;
+  await send(d,pa?'PAUSE':'RESUME',{runId:r.id},{runId:r.id});return}
  if(s){const r=runs.find(x=>x.id===s.dataset.stop),d=devices.find(x=>x.id===r.deviceId);if(!d)return;
   if(!await ask({title:'STOP job',danger:true,okText:'Send STOP',html:`<p>Stop job <code>${esc(short(r.id))}</code> on <code>${esc(d.id)}</code>?</p>`}))return;
   const w=blockReason(d);if(w)throw new Error(w);await send(d,'STOP',{runId:r.id},{runId:r.id})}
@@ -357,7 +384,7 @@ $('liveJobs').onclick=guard(async e=>{
   const b=writeBatch(db);b.update(doc(db,'sis_runs',r.id),{status:'interrupted',updatedAt:serverTimestamp(),finishedAt:serverTimestamp(),error:'Marked interrupted by an administrator: no updates from the tablet'});b.set(auditRef(),auditData('RUN_MARK_INTERRUPTED',r.id,{}));await b.commit()}});
 
 /* ---- history ---- */
-const STATUSES=['starting','running','completed','stopped','failed','interrupted'];
+const STATUSES=['starting','running','paused','completed','stopped','failed','interrupted'];
 function fillSel(id,vals,labelFn){const s=$(id),cur=s.value,h=s.options[0].outerHTML+vals.map(v=>`<option value="${esc(v)}">${esc(labelFn?labelFn(v):v)}</option>`).join('');if(s.dataset.h!==h){s.innerHTML=h;s.dataset.h=h;s.value=cur}}
 function renderHistory(){
  fillSel('hStatus',STATUSES);fillSel('hSchool',schools.map(s=>s.id),schoolName);fillSel('hDevice',devices.map(d=>d.id));
