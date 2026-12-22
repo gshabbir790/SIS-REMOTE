@@ -249,7 +249,7 @@ service cloud.firestore {
           && c.requestedBy == request.auth.uid
           && c.createdAt == request.time
           && c.updatedAt == request.time
-          && c.type in ['STATUS', 'SYNC', 'DRY_RUN', 'START', 'STOP']
+          && c.type in ['STATUS', 'SYNC', 'DRY_RUN', 'START', 'STOP', 'PAUSE', 'RESUME']
           && c.expiresAt is timestamp
           && c.expiresAt > request.time
           && c.expiresAt <= request.time + duration.value(15, 'm')
@@ -285,7 +285,7 @@ service cloud.firestore {
         return (c.type in ['STATUS', 'SYNC']
                 && c.keys().hasOnly(['commandId', 'deviceId', 'schoolId', 'targetUid', 'type', 'status',
                                      'createdAt', 'updatedAt', 'expiresAt', 'requestedBy']))
-            || (c.type == 'STOP'
+            || (c.type in ['STOP', 'PAUSE', 'RESUME']
                 && c.keys().hasOnly(['commandId', 'deviceId', 'schoolId', 'targetUid', 'type', 'status',
                                      'createdAt', 'updatedAt', 'expiresAt', 'requestedBy', 'runId']))
             || (c.type in ['START', 'DRY_RUN'] && jobParamsOk(c));
@@ -328,7 +328,8 @@ service cloud.firestore {
 
       function validRunTransition(a, b) {
         return (a == 'starting' && b in ['starting', 'running', 'failed', 'stopped', 'interrupted'])
-            || (a == 'running'  && b in ['running', 'completed', 'failed', 'stopped', 'interrupted']);
+            || (a == 'running'  && b in ['running', 'paused', 'completed', 'failed', 'stopped', 'interrupted'])
+            || (a == 'paused'   && b in ['paused', 'running', 'failed', 'stopped', 'interrupted']);
       }
 
       function deviceRunUpdate() {
@@ -338,7 +339,8 @@ service cloud.firestore {
           && o.ownerUid == request.auth.uid
           && n.diff(o).affectedKeys().hasOnly(
                ['status', 'total', 'processed', 'okCount', 'failCount', 'skipCount', 'progress', 'failReasons',
-                'failedRows', 'updatedAt', 'finishedAt', 'error', 'stage', 'interruptReason'])
+                'failedRows', 'updatedAt', 'finishedAt', 'error', 'stage', 'interruptReason', 'sameCount', 'currentRow',
+                'rowStartedAt'])
           && validRunTransition(o.status, n.status)
           && n.updatedAt == request.time
           && (!(n.status in ['completed', 'failed', 'stopped', 'interrupted']) || n.finishedAt == request.time)
@@ -348,6 +350,10 @@ service cloud.firestore {
           && n.progress is int && n.progress >= 0 && n.progress <= 100
           && (!('error' in n) || shortString(n.error, 300))
           && (!('interruptReason' in n) || shortString(n.interruptReason, 40))
+          && (!('stage' in n) || shortString(n.stage, 40))
+          && (!('sameCount' in n) || nonNegInt(n.sameCount))
+          && (!('currentRow' in n) || nonNegInt(n.currentRow))
+          && (!('rowStartedAt' in n) || n.rowStartedAt is timestamp)
           && (!('failReasons' in n) || (n.failReasons is map && n.failReasons.size() <= 30))
           && (!('failedRows' in n) || (n.failedRows is list && n.failedRows.size() <= 200));
       }
@@ -355,12 +361,30 @@ service cloud.firestore {
       // Dashboard may flag a silent job as interrupted; it can never fabricate progress.
       function adminMarkInterrupted() {
         return isAdmin()
-          && resource.data.status in ['starting', 'running']
+          && resource.data.status in ['starting', 'running', 'paused']
           && request.resource.data.status == 'interrupted'
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt', 'finishedAt', 'error'])
           && request.resource.data.updatedAt == request.time
           && request.resource.data.finishedAt == request.time
           && shortString(request.resource.data.error, 300);
+      }
+
+      // Activity feed. Only a CSV row number and an anonymous outcome code: no student data.
+      match /events/{eventId} {
+        allow read: if isAdmin();
+        allow create: if signedIn()
+          && exists(/databases/$(database)/documents/sis_runs/$(runId))
+          && get(/databases/$(database)/documents/sis_runs/$(runId)).data.ownerUid == request.auth.uid
+          && request.resource.data.keys().hasOnly(['type', 'row', 'code', 'text', 'at'])
+          && request.resource.data.keys().hasAll(['type', 'text', 'at'])
+          && request.resource.data.at == request.time
+          && request.resource.data.type in ['job_started', 'job_paused', 'job_resumed', 'job_completed', 'job_stopped',
+                                            'job_interrupted', 'job_failed', 'student_ok', 'student_same',
+                                            'student_skipped', 'student_failed']
+          && shortString(request.resource.data.text, 140)
+          && (!('row' in request.resource.data) || nonNegInt(request.resource.data.row))
+          && (!('code' in request.resource.data) || shortString(request.resource.data.code, 40));
+        allow update, delete: if false;
       }
     }
 
@@ -448,7 +472,7 @@ service cloud.firestore {
         && request.resource.data.action in ['LOGIN', 'DEVICE_APPROVE', 'DEVICE_LOCK', 'DEVICE_UNLOCK', 'DEVICE_BIND',
                                             'SCHOOL_CREATE', 'SCHOOL_DELETE', 'SCHOOL_ACTIVE_CHANGE',
                                             'SCHOOL_ASSIGN', 'SCHOOL_UNASSIGN', 'CONFIG_CHANGE',
-                                            'CMD_STATUS', 'CMD_SYNC', 'CMD_DRY_RUN', 'CMD_START', 'CMD_STOP', 'CSV_UPLOAD',
+                                            'CMD_STATUS', 'CMD_SYNC', 'CMD_DRY_RUN', 'CMD_START', 'CMD_STOP', 'CMD_PAUSE', 'CMD_RESUME', 'CSV_UPLOAD',
                                             'RUN_MARK_INTERRUPTED']
         && shortString(request.resource.data.get('target', ''), 120)
         && shortString(request.resource.data.get('actorEmail', ''), 160)
