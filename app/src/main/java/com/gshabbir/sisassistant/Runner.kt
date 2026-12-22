@@ -19,6 +19,10 @@ interface RunListener {
     fun onStarted(total: Int)
     fun onStudent(row: Int, total: Int, processed: Int, ok: Int, failed: Int, skipped: Int, code: String)
     fun onFinished(summary: RunSummary)
+    /** Real workflow step the Runner is in for the student at CSV row [row] (1-based). */
+    fun onStage(row: Int, stage: String) {}
+    fun onPaused() {}
+    fun onResumed() {}
 }
 
 /**
@@ -48,6 +52,21 @@ class Runner(private val svc: HelperService) {
     // Remote runs with Overwrite OFF: Monthly Test must also refuse to change an existing value
     // (the local panel keeps its original behaviour because this stays false there).
     private var strictNoOverwrite = false
+
+    // ---- live stage reporting and pause/resume ----
+    @Volatile private var listenerRef: RunListener? = null
+    @Volatile private var curRow = 0
+    @Volatile private var pauseRequested = false
+    @Volatile var paused = false
+        private set
+
+    private fun stage(code: String) {
+        try { listenerRef?.onStage(curRow, code) } catch (_: Exception) { }
+    }
+
+    /** Pause takes effect between students: the student being processed always finishes first. */
+    fun requestPause() { pauseRequested = true }
+    fun resumeRun() { pauseRequested = false }
 
     private val ctx: Context get() = svc.applicationContext
     private val pkg = "pk.gov.sed.sis"
@@ -425,11 +444,14 @@ class Runner(private val svc: HelperService) {
         val expName = s.nameSis.ifBlank { s.nameForm }
         nNew = 0; nUpd = 0; anyPrior = false; detail.setLength(0)
         svc.note("${s.roll} $expName\nsearch")
+        stage("search_screen")
         if (!ensureSearch()) return "FAIL: Search screen not found"
+        stage("searching")
         val fb = byId("et_form_b").firstOrNull() ?: return "FAIL: Form-B field not found"
         if (!setText(fb, s.formB)) return "FAIL: could not type Form-B"
         val sb = byId("btn_search").firstOrNull() ?: return "FAIL: Search button not found"
         click(sb)
+        stage("opening_record")
         val row = waitFor(9000) { findRow(expName, s.section, s.formB) } ?: return "FAIL: Student not found in search"
         click(row)
 
@@ -450,6 +472,7 @@ class Runner(private val svc: HelperService) {
         }
         Thread.sleep(600)
 
+        stage("verifying_identity")
         var result: String
         val shownName = byId("et_student_name").firstOrNull()?.t() ?: ""
         val shownFb = (byId("et_form_b").firstOrNull()?.t() ?: "").filter { it.isDigit() }
@@ -461,6 +484,7 @@ class Runner(private val svc: HelperService) {
             else -> if (curTab == 2) fillSba(s, expName, curTerm, dry) else fillMonthly(s, expName, dry)
         }
         if (dry && curTab == 2) {
+            stage("returning")
             val safelyClosed = closeDryRunAndReturnToSearch()
             if (!safelyClosed) return "$result | SAFETY STOP: could not confirm return to Search; remaining students halted"
         }
@@ -470,6 +494,7 @@ class Runner(private val svc: HelperService) {
     /** Enters marks in the Monthly Test tab. */
     private fun fillMonthly(s: Student, expName: String, dry: Boolean): String {
         svc.note("${s.roll} $expName\nmonthly test")
+        stage("selecting_month")
         val mt = byId("btn_monthly_test").firstOrNull() ?: return "FAIL: Monthly Test tab not found"
         click(mt)
         if (waitFor(8000) { if (onMonthly()) true else null } == null) return "FAIL: Monthly Test did not open"
@@ -479,6 +504,7 @@ class Runner(private val svc: HelperService) {
             if (tx.contains(wantYear()) && tx.contains(wantMonth())) tx else null
         }
         if (ym == null) return "FAIL: Year/Month ${wantYear()} ${wantMonth()} not found"
+        stage("marks")
 
         val count = readRows().size
         if (count == 0) return "FAIL: No subjects found"
@@ -539,6 +565,7 @@ class Runner(private val svc: HelperService) {
         if (dry) return "DRY: filled (blank subjects: $blanks)"
 
         val t0 = System.currentTimeMillis()
+        stage("saving")
         val save = byId("monthly_save").firstOrNull() ?: return "FAIL: Save button not found"
         click(save)
         val errRe = Regex("select|valid|invalid|error|fail|required|must|cannot|can't|not allowed", RegexOption.IGNORE_CASE)
@@ -603,6 +630,7 @@ class Runner(private val svc: HelperService) {
     private fun fillSba(s: Student, expName: String, term: Int, dry: Boolean): String {
         val termName = when (term) { 1 -> "1st Term"; 2 -> "2nd Term"; else -> "Final Term" }
         svc.note("${s.roll} $expName\nSBA - $termName")
+        stage("selecting_term")
         val rt = byId("btn_result").firstOrNull() ?: return "FAIL: Result tab not found"
         val etId = when (term) { 1 -> "etTermOneObtain"; 2 -> "etTermTwoObtain"; else -> "etTermThreeObtain" }
         val totId = when (term) { 1 -> "tvTermOneTotal"; 2 -> "tvTermTwoTotal"; else -> "tvTermThreeTotal" }
@@ -634,6 +662,7 @@ class Runner(private val svc: HelperService) {
         }
         Thread.sleep(500)
 
+        stage("marks")
         val done = HashSet<String>()
         var changed = 0
         var same = 0
@@ -691,9 +720,11 @@ class Runner(private val svc: HelperService) {
             return "DRY: $termName entered and validated locally (blank subjects: $blanks)"
         }
 
+        stage("saving")
         val t0 = System.currentTimeMillis()
         val sub = byId("btnSubmit").firstOrNull() ?: return "FAIL: Submit button not found"
         click(sub)
+        stage("verifying_save")
         val errRe = Regex("select|valid|invalid|error|fail|required|must|cannot|can't|not allowed", RegexOption.IGNORE_CASE)
         val okRe = Regex("success|saved|updated|submitted", RegexOption.IGNORE_CASE)
         var confirmed = false
@@ -804,6 +835,10 @@ class Runner(private val svc: HelperService) {
         curTerm = term
         overwrite = overwriteOn
         strictNoOverwrite = strict
+        listenerRef = listener
+        pauseRequested = false
+        paused = false
+        curRow = 0
         Store.scope = if (tab == 2) "sba$term" else ""
         val label = Store.scopeLabel()
         val everyone = Store.load(ctx)
@@ -865,7 +900,30 @@ class Runner(private val svc: HelperService) {
                     if (!stopFlag && svc.isScreenLockedOrOff()) stop("screen_locked")
                     if (stopFlag) break
                     if (!dry && limit > 0 && completedCount >= limit) break
+                    if (pauseRequested) {
+                        // Paused between students: nothing is half-done. On resume the SIS screen is
+                        // re-verified (the person may have used the tablet meanwhile) before continuing.
+                        paused = true
+                        stage("paused")
+                        svc.note("Paused. Waiting for Resume")
+                        try { listener?.onPaused() } catch (_: Exception) { }
+                        while (pauseRequested && !stopFlag) Thread.sleep(300)
+                        paused = false
+                        if (stopFlag) break
+                        stage("resuming")
+                        try { listener?.onResumed() } catch (_: Exception) { }
+                        val resumeErr = openSisToSearch()
+                        if (resumeErr != null && !stopFlag) {
+                            abort = resumeErr
+                            abortKind = "navigation"
+                            Store.log(ctx, "RESUME NAVIGATION FAILED: $resumeErr")
+                            break
+                        }
+                        if (stopFlag) break
+                    }
                     val studentName = s.nameSis.ifBlank { s.nameForm }
+                    curRow = index + 1
+                    stage("starting")
                     svc.note("Student ${index + 1} of $total\n${s.roll} $studentName\n${if (dry) "DRY RUN" else "Processing"}")
                     if (s.formB.isBlank() || s.marks.values.all { it.isBlank() }) {
                         skippedCount++
@@ -983,6 +1041,8 @@ class Runner(private val svc: HelperService) {
             val wasStopped = stopFlag && processedN < plannedTotal
             running = false
             strictNoOverwrite = false
+            paused = false
+            pauseRequested = false
             val deviceSide = reasonNow == "accessibility_off" || reasonNow == "screen_locked" || reasonNow == "app_interrupted"
             val status = when {
                 abort != null -> "failed"

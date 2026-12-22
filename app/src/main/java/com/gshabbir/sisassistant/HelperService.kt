@@ -122,6 +122,18 @@ class HelperService : AccessibilityService() {
         note("Stop requested remotely")
     }
 
+    fun isRunnerPaused(): Boolean = runner?.paused == true
+
+    fun requestPause() {
+        runner?.requestPause()
+        note("Pause requested: the current student will finish first")
+    }
+
+    fun requestResume() {
+        runner?.resumeRun()
+        note("Resuming")
+    }
+
     /** True when the screen is off or the keyguard is showing: Android then hides other apps from automation. */
     fun isScreenLockedOrOff(): Boolean {
         return try {
@@ -569,9 +581,11 @@ class HelperService : AccessibilityService() {
         val busy = runner?.running == true
         if (pr != null) {
             val pct = if (pr.total > 0) pr.processed * 100 / pr.total else 0
-            remoteLine1?.text = pr.label + (if (pr.dry) " \u00B7 DRY RUN" else " \u00B7 LIVE") + "   " + pct + "%"
+            remoteLine1?.text = pr.label + (if (pr.dry) " \u00B7 DRY RUN" else " \u00B7 LIVE") +
+                (if (pr.paused) " \u00B7 PAUSED" else "") + "   " + pct + "%"
             setBar(pct)
-            remoteLine2?.text = "${pr.processed}/${pr.total} students \u00B7 OK ${pr.ok} \u00B7 Failed ${pr.failed} \u00B7 Skipped ${pr.skipped}"
+            remoteLine2?.text = "${pr.processed}/${pr.total} students \u00B7 OK ${pr.ok} \u00B7 Failed ${pr.failed} \u00B7 Skipped ${pr.skipped}" +
+                (if (pr.stage.isNotEmpty()) "\n" + RemoteAgent.stageLabel(pr.stage) else "")
         } else if (busy) {
             remoteLine1?.text = "Working\u2026"
             setBar(0)

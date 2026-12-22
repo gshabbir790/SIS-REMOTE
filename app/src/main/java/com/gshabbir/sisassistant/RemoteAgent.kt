@@ -36,6 +36,7 @@ object RemoteAgent {
     private const val HEARTBEAT_IDLE_MS = 60_000L
     private const val HEARTBEAT_BUSY_MS = 20_000L
     private const val PROGRESS_MIN_MS = 3_000L
+    private const val STAGE_MIN_MS = 2_000L
     private const val STOP_WAIT_MS = 20_000L
     private const val LAUNCH_TIMEOUT_MS = 15_000L
     private const val ERROR_TTL_MS = 30 * 60_000L
@@ -116,8 +117,26 @@ object RemoteAgent {
     /** Real counters of the job started by a remote command (null when none is running). */
     data class Progress(
         val label: String, val dry: Boolean, val total: Int, val processed: Int,
-        val ok: Int, val failed: Int, val skipped: Int
+        val ok: Int, val failed: Int, val skipped: Int, val paused: Boolean, val stage: String
     )
+
+    /** Plain-language name of a workflow stage reported by the Runner. */
+    fun stageLabel(code: String): String = when (code) {
+        "starting" -> "Starting student"
+        "search_screen" -> "Opening search screen"
+        "searching" -> "Searching student"
+        "opening_record" -> "Opening student record"
+        "verifying_identity" -> "Verifying student identity"
+        "selecting_term" -> "Selecting term"
+        "selecting_month" -> "Selecting year and month"
+        "marks" -> "Checking existing marks and entering data"
+        "saving" -> "Saving"
+        "verifying_save" -> "Verifying saved record"
+        "returning" -> "Returning to search"
+        "paused" -> "Paused"
+        "resuming" -> "Resuming: re-checking the SIS screen"
+        else -> ""
+    }
 
     fun currentProgress(): Progress? = active?.snapshot()
 
@@ -395,6 +414,12 @@ object RemoteAgent {
                     }
                 }
             }
+            "PAUSE" -> claim(id, "accepted", null) { ok ->
+                if (!ok) { done() } else handlePause(id, done)
+            }
+            "RESUME" -> claim(id, "accepted", null) { ok ->
+                if (!ok) { done() } else handleResume(id, done)
+            }
             "STOP" -> claim(id, "accepted", null) { ok ->
                 if (!ok) { done() } else handleStop(id, done)
             }
@@ -413,12 +438,18 @@ object RemoteAgent {
         if (cmd["targetUid"] != uid) return "Command is addressed to a different installation"
         if (st.schoolId.isBlank()) return "No school is assigned to this device"
         if (cmd["schoolId"] != st.schoolId) return "Wrong school: the command is for a different school than the one assigned to this device"
-        if (type !in listOf("STATUS", "SYNC", "STOP", "START", "DRY_RUN")) return "Unknown command type"
+        if (type !in listOf("STATUS", "SYNC", "STOP", "PAUSE", "RESUME", "START", "DRY_RUN")) return "Unknown command type"
 
-        if (type == "STOP") {
+        if (type == "STOP" || type == "PAUSE" || type == "RESUME") {
             val wanted = cmd["runId"] as? String
             if (wanted != null && wanted.isNotEmpty() && active != null && active?.id != wanted)
-                return "STOP refers to a different run than the one in progress"
+                return "$type refers to a different run than the one in progress"
+            val svc = HelperService.instance
+            if (type == "PAUSE") {
+                if (svc == null || (active == null && !svc.isRunnerBusy())) return "No job is running on this tablet"
+                if (svc.isRunnerPaused()) return "The job is already paused"
+            }
+            if (type == "RESUME" && svc?.isRunnerPaused() != true) return "The job is not paused"
             return null
         }
         if (type == "STATUS" || type == "SYNC") return null
@@ -520,6 +551,50 @@ object RemoteAgent {
             }
             done()
         }
+    }
+
+    // =====================================================================================
+    // PAUSE / RESUME
+    // =====================================================================================
+
+    private fun handlePause(id: String, done: () -> Unit) {
+        val svc = HelperService.instance
+        if (svc == null || !svc.isRunnerBusy()) {
+            finishCommand(id, "completed", mapOf("paused" to false, "note" to "No job was running"), null)
+            done()
+            return
+        }
+        svc.requestPause()
+        done()   // never keep STOP waiting behind a pending pause
+        waitForPause(System.currentTimeMillis() + 90_000L) { state ->
+            when (state) {
+                "paused" -> finishCommand(id, "completed", mapOf("paused" to true), null)
+                "ended" -> finishCommand(id, "completed", mapOf("paused" to false, "note" to "The job ended before it could pause"), null)
+                else -> finishCommand(id, "failed", null, "Pause was requested but not reached within 90 s")
+            }
+        }
+    }
+
+    private fun waitForPause(deadline: Long, cb: (String) -> Unit) {
+        val svc = HelperService.instance
+        val state: String? = when {
+            svc?.isRunnerPaused() == true -> "paused"
+            svc == null || !svc.isRunnerBusy() -> "ended"
+            System.currentTimeMillis() >= deadline -> "timeout"
+            else -> null
+        }
+        if (state != null) cb(state) else main.postDelayed({ waitForPause(deadline, cb) }, 500)
+    }
+
+    private fun handleResume(id: String, done: () -> Unit) {
+        val svc = HelperService.instance
+        if (svc == null || !svc.isRunnerPaused()) {
+            finishCommand(id, "completed", mapOf("resumed" to false, "note" to "The job was not paused"), null)
+        } else {
+            svc.requestResume()
+            finishCommand(id, "completed", mapOf("resumed" to true), null)
+        }
+        done()
     }
 
     private fun waitUntilIdle(deadline: Long, cb: (Boolean) -> Unit) {
@@ -632,19 +707,75 @@ object RemoteAgent {
         private val reasons = LinkedHashMap<String, Int>()
         private val rows = ArrayList<Int>()
         private var lastWrite = 0L
+        private var sameCount = 0
+        private var curRow = 0
+        private var curStage = ""
+        private var rowChanged = false
+        private var pausedNow = false
 
         fun snapshot(): Progress = synchronized(this) {
-            Progress(label, dry, total, processed, ok, failed, skipped)
+            Progress(label, dry, total, processed, ok, failed, skipped, pausedNow, curStage)
         }
 
         override fun onStarted(total: Int) {
             synchronized(this) { this.total = total }
             writeRun("running", null, false)
+            event("job_started", null, null, "Job started: " + label + (if (dry) " (dry run)" else " (live)"))
+        }
+
+        override fun onStage(row: Int, stage: String) {
+            val due = synchronized(this) {
+                val changed = row != curRow
+                curRow = row
+                curStage = stage
+                if (changed) rowChanged = true
+                changed || System.currentTimeMillis() - lastWrite >= STAGE_MIN_MS
+            }
+            if (due) writeRun(if (pausedNow) "paused" else "running", null, false)
+        }
+
+        override fun onPaused() {
+            synchronized(this) { pausedNow = true }
+            writeRun("paused", null, false)
+            event("job_paused", null, null, "Job paused")
+        }
+
+        override fun onResumed() {
+            synchronized(this) { pausedNow = false }
+            writeRun("running", null, false)
+            event("job_resumed", null, null, "Job resumed")
+        }
+
+        private fun eventTypeFor(code: String): String = when {
+            code == "SAME" -> "student_same"
+            code == "OK" || code == "DRY_OK" -> "student_ok"
+            code.startsWith("SKIP") -> "student_skipped"
+            else -> "student_failed"
+        }
+
+        private fun eventTextFor(row: Int, code: String): String = "Student #" + row + ": " + when {
+            code == "SAME" -> "already entered"
+            code == "OK" -> "saved"
+            code == "DRY_OK" -> "checked (dry run)"
+            code.startsWith("SKIP") -> "skipped"
+            else -> "failed"
+        }
+
+        /** Activity feed entry. Only a CSV row number and an anonymous code: no student data. */
+        private fun event(type: String, row: Int?, code: String?, text: String) {
+            val m = HashMap<String, Any>()
+            m["type"] = type
+            if (row != null) m["row"] = row
+            if (code != null) m["code"] = code
+            m["text"] = text.take(140)
+            m["at"] = FieldValue.serverTimestamp()
+            db0().collection("sis_runs").document(id).collection("events").add(m)
         }
 
         override fun onStudent(row: Int, total: Int, processed: Int, ok: Int, failed: Int, skipped: Int, code: String) {
             val due = synchronized(this) {
                 this.total = total; this.processed = processed; this.ok = ok; this.failed = failed; this.skipped = skipped
+                if (code == "SAME") sameCount++
                 val isFailure = !(code == "OK" || code == "SAME" || code == "DRY_OK" || code.startsWith("SKIP"))
                 if (isFailure) {
                     reasons[code] = (reasons[code] ?: 0) + 1
@@ -652,7 +783,8 @@ object RemoteAgent {
                 }
                 System.currentTimeMillis() - lastWrite >= PROGRESS_MIN_MS || processed >= total
             }
-            if (due) writeRun("running", null, false)
+            if (due) writeRun(if (pausedNow) "paused" else "running", null, false)
+            event(eventTypeFor(code), row, code, eventTextFor(row, code))
         }
 
         override fun onFinished(summary: RunSummary) {
@@ -674,6 +806,10 @@ object RemoteAgent {
                 "interrupted" -> "Last job interrupted: " + (human ?: "")
                 else -> "Last job failed: " + (runError ?: "")
             }
+            event(
+                when (summary.status) { "completed" -> "job_completed"; "stopped" -> "job_stopped"; "interrupted" -> "job_interrupted"; else -> "job_failed" },
+                null, why, (runError ?: human ?: (if (summary.status == "completed") "Job completed" else "Job ended")).take(140)
+            )
             val cmdStatus = when (summary.status) { "completed" -> "completed"; "stopped" -> "stopped"; else -> "failed" }
             val result = HashMap<String, Any>()
             result["total"] = summary.total
@@ -692,6 +828,7 @@ object RemoteAgent {
         fun failBeforeStart(reason: String) {
             finished = true
             RemoteAgent.lastOutcome = "Last job could not start: " + reason
+            event("job_failed", null, null, reason)
             writeRun("failed", reason, true)
             finishCommand(id, "failed", null, reason)
             main.post { endJob(reason) }
@@ -723,6 +860,13 @@ object RemoteAgent {
                 m["progress"] = if (total > 0) (processed * 100 / total).coerceIn(0, 100) else 0
                 m["failReasons"] = HashMap(reasons)
                 m["failedRows"] = ArrayList(rows)
+                m["sameCount"] = sameCount
+                m["currentRow"] = curRow
+                m["stage"] = if (terminal) "" else curStage
+                if (rowChanged) {
+                    m["rowStartedAt"] = FieldValue.serverTimestamp()
+                    rowChanged = false
+                }
             }
             m["updatedAt"] = FieldValue.serverTimestamp()
             if (terminal) m["finishedAt"] = FieldValue.serverTimestamp()
