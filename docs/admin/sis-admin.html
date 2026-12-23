@@ -74,7 +74,7 @@ tbody tr:hover{background:var(--surface2)}
 #login .logo,#denied .logo{width:46px;height:46px;margin-bottom:12px}
 #login input,#denied input{width:100%;margin:0 0 10px}#loginBtn{width:100%}
 #toast{position:fixed;left:50%;bottom:18px;transform:translate(-50%,24px);opacity:0;max-width:min(580px,92vw);padding:12px 16px;border-radius:12px;background:var(--ink);color:var(--bg);box-shadow:var(--shadow);transition:opacity .25s,transform .25s;z-index:100;pointer-events:none;font-size:14px;white-space:pre-wrap}
-#toast.show{opacity:1;transform:translate(-50%,0)}#toast.err{background:#b42318;color:#fff}
+#toast.show{opacity:1;transform:translate(-50%,0)}#toast.err{background:#b42318;color:#fff;pointer-events:auto;cursor:pointer}
 dialog{border:1px solid var(--line);border-radius:16px;padding:18px;max-width:min(560px,94vw);width:100%;box-shadow:var(--shadow);background:var(--surface);color:var(--ink)}
 dialog::backdrop{background:rgba(5,10,20,.6)}dialog input{width:100%;margin:4px 0 10px}
 @media(min-width:960px){
@@ -130,7 +130,7 @@ dialog::backdrop{background:rgba(5,10,20,.6)}dialog input{width:100%;margin:4px 
 
 <section id="s-devices" class="hide"><div class="card"><h2>Device management</h2>
 <div class="row"><input id="devSearch" placeholder="Search device ID, model, school"></div>
-<div class="scroll"><table class="rt"><thead><tr><th>Device</th><th>Model</th><th>School</th><th>EMIS</th><th>Approval</th><th>Online</th><th>Activity</th><th>Last seen</th><th>Accessibility</th><th>Current job</th><th>Actions</th></tr></thead><tbody id="devRows"></tbody></table></div></div></section>
+<div class="scroll"><table class="rt"><thead><tr><th>Device</th><th>Model</th><th>School</th><th>EMIS</th><th>Approval</th><th>Permissions</th><th>Online</th><th>Activity</th><th>Last seen</th><th>Accessibility</th><th>Current job</th><th>Actions</th></tr></thead><tbody id="devRows"></tbody></table></div></div></section>
 
 <section id="s-control" class="hide">
 <div class="card"><h2>Remote control panel</h2>
@@ -209,8 +209,8 @@ const auth=getAuth(app),db=getFirestore(app),$=id=>document.getElementById(id);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const ONLINE_MS=150000,STALE_RUN_MS=90000;
 const TERM=['','Term 1','Term 2','Final Term'];
-const STAGE={starting:'Starting student',search_screen:'Opening search screen',searching:'Searching student',opening_record:'Opening student record',verifying_identity:'Verifying student identity',selecting_term:'Selecting term',selecting_month:'Selecting year and month',marks:'Checking existing marks and entering data',saving:'Saving',verifying_save:'Verifying saved record',returning:'Returning to search',paused:'Paused',resuming:'Resuming: re-checking the SIS screen'};
-const STOPTXT={remote_stop:'Stopped from the dashboard',local_stop:'Stopped on the tablet',user_stop:'Stopped by the user',device_locked:'Stopped because the administrator locked the device',accessibility_off:'Interrupted: the Accessibility service was turned off',screen_locked:'Interrupted: the tablet screen was locked or turned off',safety_stop:'Safety stop: the SIS Search screen could not be confirmed',consecutive_failures:'Stopped after 3 consecutive student failures',exception:'Stopped by an internal error',navigation:'Could not open the SIS app and reach Students > Search Students'};
+const STAGE={starting:'Starting student',search_screen:'Opening search screen',searching:'Searching student',opening_record:'Opening student record',verifying_identity:'Verifying student identity',selecting_term:'Selecting term',selecting_month:'Selecting year and month',marks:'Checking existing marks and entering data',saving:'Saving',verifying_save:'Verifying saved record',returning:'Returning to search',paused:'Paused',resuming:'Resuming: re-checking the SIS screen',waiting_screen:'Waiting for the screen to load (slow connection)'};
+const STOPTXT={remote_stop:'Stopped from the dashboard',local_stop:'Stopped on the tablet',user_stop:'Stopped by the user',device_locked:'Interrupted: the administrator locked the device',device_revoked:'Interrupted: the administrator revoked the device\'s access',authorization_expired:'Interrupted: authorization could not be verified in time (offline too long)',accessibility_off:'Interrupted: the Accessibility service was turned off',screen_locked:'Interrupted: the tablet screen was locked or turned off',safety_stop:'Safety stop: the SIS Search screen could not be confirmed',consecutive_failures:'Stopped after 3 consecutive student failures',exception:'Stopped by an internal error',navigation:'Could not open the SIS app and reach Students > Search Students'};
 const REASON={NAME_MISMATCH:'Student name on SIS differs from CSV',FORMB_MISMATCH:'Form-B on SIS differs from CSV',STUDENT_NOT_FOUND:'Student not found in SIS search',INVALID_MARK:'Invalid or out-of-range mark',OVERWRITE_BLOCKED:'Existing value, Overwrite is OFF',TERM_NOT_OPEN:'Term not open in SIS',SEARCH_FAILED:'SIS search screen problem',SCREEN_NAVIGATION:'SIS screen navigation problem',SIS_REJECTED:'SIS rejected the save',OUTCOME_UNKNOWN:'Outcome unknown after save (verify manually)',SAFETY_STOP:'Safety stop',FAILED_OTHER:'Other failure'};
 let csvText='',csvMeta=null,transfers=[];
 const events={},evUnsub={};
@@ -218,13 +218,18 @@ let me=null,schools=[],devices=[],statuses={},runs=[],commands=[],audits=[],conf
 
 let toastT=0;
 const notice=s=>{const t=$('toast');clearTimeout(toastT);if(!s){t.className='';t.textContent='';return}
- const err=/^(Error|Live data error|Activity feed error)/.test(s);t.textContent=s;t.className='show'+(err?' err':'');toastT=setTimeout(()=>{t.className=''},err?12000:6000)};
+ const err=/^(Error|Live data error|Activity feed error)/.test(s);t.textContent=s+(err?'\n(tap to close)':'');t.className='show'+(err?' err':'');t.onclick=()=>{t.className=''};if(!err)toastT=setTimeout(()=>{t.className=''},6000)};
+let curStep='';
+async function at(label,fn){curStep=label;return await fn()}
 const icon=n=>`<svg class="ic" aria-hidden="true"><use href="#i-${n}"/></svg>`;
 function applyTheme(t){document.documentElement.dataset.theme=t;$('themeBtn').innerHTML=icon(t==='dark'?'sun':'moon')+'<span class="lbl">'+(t==='dark'?'Light':'Dark')+'</span>';$('themeBtn').setAttribute('aria-label','Switch to '+(t==='dark'?'light':'dark')+' mode')}
 applyTheme(document.documentElement.dataset.theme==='dark'?'dark':'light');
 $('themeBtn').onclick=()=>{const n=document.documentElement.dataset.theme==='dark'?'light':'dark';applyTheme(n);try{localStorage.setItem('sis-theme',n)}catch(e){}};
 setInterval(()=>{document.querySelectorAll('[data-since]').forEach(e=>{const t=+e.dataset.since;if(t)e.textContent=fmtDur(Date.now()-t)})},1000);
-async function run(fn){try{notice('');await fn()}catch(e){const m=e&&e.code==='permission-denied'?'Permission denied by Firestore rules (are you an active admin, and is the device approved, bound and assigned to an active school?)':(e.message||String(e));notice('Error: '+m);throw e}}
+async function run(fn){curStep='';try{notice('');await fn()}catch(e){
+ const where=curStep?` while ${curStep}`:'';
+ const m=e&&e.code==='permission-denied'?`Permission denied by Firestore${where}. Most likely the latest firestore.rules is not published yet (Firebase Console → Firestore Database → Rules → Publish), or the device/school conditions for this action are not met.`:`${e.message||String(e)}${where?' ('+where.trim()+')':''}`;
+ notice('Error: '+m);throw e}}
 const guard=fn=>(...a)=>run(()=>fn(...a)).catch(()=>{});
 const ms=t=>t?.toMillis?t.toMillis():0;
 const fmt=t=>{const v=ms(t);return v?new Date(v).toLocaleString():'–'};
@@ -258,7 +263,7 @@ function subscribe(){
  const on=(q,fn,n)=>unsubs.push(onSnapshot(q,s=>{fn(s);dirty()},err(n)));
  on(collection(db,'sis_schools'),s=>schools=s.docs.map(d=>({...d.data(),id:d.id})),'schools');
  on(collection(db,'sis_devices'),s=>devices=s.docs.map(d=>({...d.data(),id:d.id})),'devices');
- on(collection(db,'sis_device_status'),s=>{statuses={};s.docs.forEach(d=>statuses[d.id]=d.data())},'status');
+ on(collection(db,'sis_device_status'),s=>{statuses={};s.docs.forEach(d=>statuses[d.id]=d.data());devices.forEach(d=>{const w=ackWatch[d.id],ack=(statuses[d.id]||{}).ackSeq||0;if(w&&ack>=w){delete ackWatch[d.id];notice(d.id+': the change is now applied on the tablet')}})},'status');
  on(query(collection(db,'sis_runs'),orderBy('updatedAt','desc'),limit(300)),s=>runs=s.docs.map(d=>({...d.data(),id:d.id})),'runs');
  on(query(collection(db,'sis_commands'),orderBy('createdAt','desc'),limit(300)),s=>{commands=s.docs.map(d=>({...d.data(),id:d.id}));sweep()},'commands');
  on(query(collection(db,'sis_audit'),orderBy('at','desc'),limit(300)),s=>audits=s.docs.map(d=>({...d.data(),id:d.id})),'audit');
@@ -276,7 +281,14 @@ const online=d=>hb(d)>0&&Date.now()-hb(d)<ONLINE_MS;
 const approved=d=>d.allowed===true&&d.status==='active'&&!!d.ownerUid;
 const LIVE=['starting','running','paused'];
 const activeRun=id=>runs.find(r=>r.deviceId===id&&LIVE.includes(r.status));
-function approvalTag(d){if(d.status==='locked')return tagc('Locked','bad');if(!d.ownerUid)return tagc('Waiting for binding','warn');if(!approved(d))return tagc('Waiting for approval','warn');return tagc('Approved','ok')}
+const PERMS=[['remoteJobs','Remote job execution','Allow START / DRY RUN from the dashboard'],['remoteLive','Remote live uploads','Allow LIVE uploads from the dashboard (the person at the tablet must also switch it on)'],['localPanel','Local control panel','Show the job controls on the tablet; otherwise it shows progress only'],['importMonthly','Import Monthly Test CSV','From the tablet and from the dashboard'],['importSba','Import SBA CSV','From the tablet and from the dashboard'],['saveReport','Save report','Export reports from the tablet'],['resetProgress','Reset progress','Clear saved progress on the tablet'],['floatingPanel','Floating panel','Show the floating panel over the SIS app'],['screenPreview','Screen preview','Reserved for the screen snapshot feature']];
+const DEFAULT_PERMS={remoteJobs:true,floatingPanel:true,importMonthly:true,importSba:true,saveReport:true,remoteLive:false,localPanel:false,resetProgress:false,screenPreview:false};
+const ackWatch={};
+const permCount=d=>d.perms?PERMS.filter(p=>d.perms[p[0]]===true).length:null;
+const permTag=d=>{const n=permCount(d);return n===null?tagc('Not set','warn'):tagc(n+' of '+PERMS.length+' allowed',n?'info':'off')};
+function applyTag(d){const seq=d.authSeq||0;if(!seq)return'';const s=statuses[d.id],ack=(s&&s.ackSeq)||0,on=online(d);
+ if(on&&ack>=seq)return tagc('Applied on tablet','ok');if(on)return tagc('Delivering…','warn');return tagc('Offline: applies when it reconnects','off')}
+function approvalTag(d){if(d.status==='revoked')return tagc('Revoked','bad');if(d.status==='locked')return tagc('Locked','bad');if(!d.ownerUid)return tagc('Waiting for binding','warn');if(!approved(d))return tagc('Waiting for approval','warn');return tagc('Approved','ok')}
 function activityTag(d){if(!online(d))return tagc('Offline','off');const s=statuses[d.id]||{};return({busy:tagc('Busy','info'),error:tagc('Error','bad'),locked:tagc('Locked','bad'),pending:tagc('Waiting approval','warn')})[s.state]||tagc('Idle','ok')}
 function accState(d){const s=statuses[d.id],on=online(d);
  if(!s)return{t:'Permission required',c:'off',hint:'This tablet has not reported yet. Open the SIS Assistant app on the tablet and enable its Accessibility service.'};
@@ -304,28 +316,62 @@ function renderDevices(){
  const q=$('devSearch').value.toLowerCase();
  const list=devices.filter(d=>(d.id+' '+(d.model||'')+' '+schoolName(d.schoolId)+' '+(d.schoolId||'')).toLowerCase().includes(q));
  $('devRows').innerHTML=list.map(d=>{
-  const s=statuses[d.id],r=activeRun(d.id),on=online(d);
-  const toggle=d.status==='active'?`<button class="danger" data-a="lock" data-id="${esc(d.id)}">Lock</button>`:d.status==='locked'?`<button class="ok" data-a="unlock" data-id="${esc(d.id)}">Unlock</button>`:`<button class="ok" data-a="approve" data-id="${esc(d.id)}">Approve</button>`;
-  const bind=d.pendingUid&&d.pendingUid!==d.ownerUid?`<button class="warn" data-a="bind" data-id="${esc(d.id)}">Bind</button>`:'';
+  const s=statuses[d.id],r=activeRun(d.id),on=online(d),id=esc(d.id);
+  const B=(a,cls,t)=>`<button class="${cls}" data-a="${a}" data-id="${id}">${t}</button>`;
+  let acts='';
+  if(d.status==='active')acts=B('lock','danger','Lock')+B('perms','ghost','Permissions')+B('revoke','ghost','Revoke');
+  else if(d.status==='locked')acts=B('reactivate','ok','Reactivate')+B('perms','ghost','Permissions')+B('revoke','ghost','Revoke');
+  else if(d.status==='revoked')acts=B('reactivate','ok','Reactivate');
+  else acts=B('approve','ok','Approve')+B('revoke','ghost','Revoke');
+  acts+=B('delete','ghost','Delete');
+  if(d.pendingUid&&d.pendingUid!==d.ownerUid)acts=B('bind','warn','Bind')+acts;
   const opts=`<option value="">Unassigned</option>`+schools.map(x=>`<option value="${esc(x.id)}" ${x.id===d.schoolId?'selected':''}>${esc(x.name)}</option>`).join('');
-  return`<tr><td data-l="Device"><code>${esc(d.id)}</code></td><td data-l="Model">${esc(d.model||'–')}</td><td data-l="School"><select data-a="assign" data-id="${esc(d.id)}">${opts}</select></td><td data-l="EMIS">${esc(d.schoolId||'–')}</td><td data-l="Approval">${approvalTag(d)}</td><td data-l="Online">${on?tagc('Online','ok'):tagc('Offline','off')}</td><td data-l="Activity">${activityTag(d)}</td><td data-l="Last seen">${esc(hb(d)?new Date(hb(d)).toLocaleString():fmt(d.lastSeen))}</td><td data-l="Accessibility">${accTag(d)}</td><td data-l="Current job">${r?`<code>${esc(short(r.id))}</code>`:'–'}</td><td data-l="Actions"><div class="row end">${toggle}${bind}</div></td></tr>`}).join('')||'<tr><td colspan="11">No devices found.</td></tr>'}
+  return`<tr><td data-l="Device"><code>${id}</code>${d.deviceName?'<br>'+esc(d.deviceName):''}</td><td data-l="Model">${esc(d.model||'–')}</td><td data-l="School"><select data-a="assign" data-id="${id}">${opts}</select></td><td data-l="EMIS">${esc(d.schoolId||'–')}</td><td data-l="Approval">${approvalTag(d)} ${applyTag(d)}</td><td data-l="Permissions">${permTag(d)}</td><td data-l="Online">${on?tagc('Online','ok'):tagc('Offline','off')}</td><td data-l="Activity">${activityTag(d)}</td><td data-l="Last seen">${esc(hb(d)?new Date(hb(d)).toLocaleString():fmt(d.lastSeen))}</td><td data-l="Accessibility">${accTag(d)}</td><td data-l="Current job">${r?`<code>${esc(short(r.id))}</code>`:'–'}</td><td data-l="Actions"><div class="row end">${acts}</div></td></tr>`}).join('')||'<tr><td colspan="12">No devices found.</td></tr>'}
 $('devSearch').oninput=renderDevices;
 $('devRows').onclick=e=>{const b=e.target.closest('button[data-a]');if(!b)return;const d=devices.find(x=>x.id===b.dataset.id);if(!d)return;deviceAction(b.dataset.a,d)};
 $('devRows').onchange=e=>{const s=e.target.closest('select[data-a="assign"]');if(!s)return;const d=devices.find(x=>x.id===s.dataset.id);if(d)assign(d,s.value)};
+
+/* ---- permissions dialog ---- */
+async function editPerms(d,title,okText){
+ const cur=d.perms||DEFAULT_PERMS;
+ const html=`<p class="muted">The administrator decides what this tablet may do. The person at the tablet cannot change these settings.</p>${PERMS.map(([k,l,h])=>`<label class="row" style="gap:10px;align-items:flex-start;margin:8px 0"><input type="checkbox" data-perm="${k}" ${cur[k]===true?'checked':''}><span><b>${esc(l)}</b><br><span class="muted">${esc(h)}</span></span></label>`).join('')}<label class="muted" style="display:block;margin-top:10px">Offline lease (hours): the tablet suspends protected actions if it cannot verify its authorization for this long</label><input id="leaseH" type="number" min="1" max="168" value="${esc(d.leaseHours||24)}">`;
+ if(!await ask({title,html,okText}))return null;
+ const perms={};document.querySelectorAll('#dlg [data-perm]').forEach(c=>{perms[c.dataset.perm]=c.checked});
+ let lease=Math.round(Number($('leaseH').value)||24);lease=Math.max(1,Math.min(168,lease));
+ return{perms,lease}}
+const authBump=d=>({authSeq:(d.authSeq||0)+1,authAt:serverTimestamp(),updatedAt:serverTimestamp()});
 const deviceAction=guard(async(a,d)=>{
- const b=writeBatch(db),ref=doc(db,'sis_devices',d.id);
- if(a==='approve'||a==='unlock'){
+ const b=writeBatch(db),ref=doc(db,'sis_devices',d.id);let next=(d.authSeq||0)+1,msg='';
+ if(a==='approve'||a==='reactivate'){
   if(d.pendingUid&&d.pendingUid!==d.ownerUid)throw new Error('A new identity is waiting. Verify the tablet and use Bind first.');
-   if(!d.ownerUid)throw new Error('Bind this device first: it has no verified identity yet.');
-  if(!d.schoolId&&!await ask({title:'No school assigned',html:'<p>This device has no school. Approve anyway?</p>'}))return;
-  b.update(ref,{allowed:true,status:'active',updatedAt:serverTimestamp()});b.set(auditRef(),auditData(a==='unlock'?'DEVICE_UNLOCK':'DEVICE_APPROVE',d.id,{schoolId:d.schoolId||''}))}
+  if(!d.ownerUid)throw new Error('Bind this device first: it has no verified identity yet.');
+  if(!d.schoolId&&!await ask({title:'No school assigned',html:'<p>This device has no school. Continue anyway?</p>'}))return;
+  const upd={allowed:true,status:'active',...authBump(d)};
+  if(a==='approve'){const r=await editPerms(d,'Approve device','Approve with these permissions');if(!r)return;upd.perms=r.perms;upd.leaseHours=r.lease}
+  else if(!await ask({title:'Reactivate device',okText:'Reactivate',html:`<p>Restore access for <code>${esc(d.id)}</code>?</p><p class="muted">Its existing feature permissions are kept exactly as they are: reactivating does not turn everything on.</p>`}))return;
+  b.update(ref,upd);b.set(auditRef(),auditData(a==='approve'?'DEVICE_APPROVE':(d.status==='revoked'?'DEVICE_REACTIVATE':'DEVICE_UNLOCK'),d.id,{schoolId:d.schoolId||''}));msg='Approval sent. Waiting for the tablet to confirm…'}
  else if(a==='lock'){
-  if(!await ask({title:'Lock device',html:`<p>Lock <code>${esc(d.id)}</code>? A running job on it will be stopped.</p>`,danger:true,okText:'Lock'}))return;
-  b.update(ref,{allowed:false,status:'locked',updatedAt:serverTimestamp()});b.set(auditRef(),auditData('DEVICE_LOCK',d.id,{}))}
+  if(!await ask({title:'Lock device',html:`<p>Lock <code>${esc(d.id)}</code>? A running job will be stopped safely and the tablet shows a locked screen.</p>${online(d)?'':'<div class="warnbox">The tablet is offline: it can only lock when it reconnects (or when its offline lease runs out).</div>'}`,danger:true,okText:'Lock'}))return;
+  b.update(ref,{allowed:false,status:'locked',...authBump(d)});b.set(auditRef(),auditData('DEVICE_LOCK',d.id,{}));msg='Lock requested. Waiting for the tablet to confirm…'}
+ else if(a==='revoke'){
+  if(activeRun(d.id))throw new Error('A job is running on this device. Stop it first.');
+  if(!await ask({title:'Revoke access',danger:true,okText:'Revoke',phrases:['REVOKE'],html:`<p>Revoke <code>${esc(d.id)}</code>? It stops working immediately and needs your explicit approval before it can be used again.</p>`}))return;
+  b.update(ref,{allowed:false,status:'revoked',...authBump(d)});b.set(auditRef(),auditData('DEVICE_REVOKE',d.id,{}));msg='Revocation sent. Waiting for the tablet to confirm…'}
+ else if(a==='perms'){
+  const r=await editPerms(d,'Device permissions','Save permissions');if(!r)return;
+  const was=d.perms||{},changed=PERMS.filter(p=>(was[p[0]]===true)!==(r.perms[p[0]]===true)).map(p=>p[0]);
+  b.update(ref,{perms:r.perms,leaseHours:r.lease,...authBump(d)});b.set(auditRef(),auditData('DEVICE_PERMS',d.id,{changed:changed.join(',')||'none',leaseHours:r.lease}));msg='Permissions saved. Waiting for the tablet to confirm…'}
+ else if(a==='delete'){
+  if(activeRun(d.id))throw new Error('A job is running on this device. Stop it first.');
+  const word=d.id.slice(-4).toUpperCase();
+  if(!await ask({title:'Delete device',danger:true,okText:'Delete device',phrases:[word],html:`<p>Delete <code>${esc(d.id)}</code> from the system?</p><p class="muted">The tablet loses access at once. If it connects again it can only register as a new <b>pending</b> device and needs your approval. Its permissions are not kept.</p>`}))return;
+  b.delete(ref);b.delete(doc(db,'sis_device_status',d.id));b.set(auditRef(),auditData('DEVICE_DELETE',d.id,{model:d.model||''}));msg='Device deleted. The tablet is locked out as soon as it sees this.';next=0}
  else if(a==='bind'){
   if(!await ask({title:'Bind device identity',html:`<p>Bind <code>${esc(d.id)}</code> (${esc(d.model||'')}) to the identity it requested? Only do this if you recognise the tablet. It will need approval again.</p><p class="muted">Requested: <code>${esc(d.pendingUid)}</code></p>`,okText:'Bind'}))return;
   b.update(ref,{ownerUid:d.pendingUid,allowed:false,status:'pending',updatedAt:serverTimestamp()});b.set(auditRef(),auditData('DEVICE_BIND',d.id,{}))}
- await b.commit()});
+ await at('saving the change',()=>b.commit());
+ if(next)ackWatch[d.id]=next;
+ if(msg)notice(msg)});
 const assign=guard(async(d,sid)=>{
  if(activeRun(d.id))throw new Error('A job is running on this device. Stop it before changing the school.');
  const b=writeBatch(db);b.update(doc(db,'sis_devices',d.id),{schoolId:sid,updatedAt:serverTimestamp()});
@@ -346,8 +392,9 @@ function renderControl(){
  $('jobSummary').innerHTML=`<b>Selected configuration</b><br>Device: ${esc(d?d.id:'–')} · School: ${esc(d?schoolName(d.schoolId):'–')}<br>Tab: ${c.tab===2?'SBA':'Monthly Test'}${c.tab===2?' · Term: '+(c.term?TERM[c.term]:'<b style="color:#b42318">not selected</b>'):''}<br>START: ${modeText[c.mode]} · Overwrite ${c.overwrite?'<b style="color:#b42318">ON</b>':'OFF'}<br>DRY RUN: always all students, saves nothing`;
  const why=blockReason(d),needTerm=c.tab===2&&!c.term;
  const run=d&&activeRun(d.id);
- let startWhy=why||(needTerm?'Select an SBA term.':'')||(run?'A job is already running on this device.':'')||(d&&s.accessibilityEnabled===false?'Accessibility service is OFF on the tablet.':'')||(d&&s.remoteLiveEnabled===false?'Live uploads are switched OFF on the tablet. Ask the tablet owner to enable “Remote live uploads”, then send STATUS.':'');
- let dryWhy=why||(needTerm?'Select an SBA term.':'')||(run?'A job is already running on this device.':'')||(d&&s.accessibilityEnabled===false?'Accessibility service is OFF on the tablet.':'');
+ const pm=(d&&d.perms)||{};
+ let startWhy=why||(needTerm?'Select an SBA term.':'')||(d&&!pm.remoteJobs?'Remote job execution is not permitted for this tablet (Device permissions).':'')||(d&&!pm.remoteLive?'Live uploads are not permitted for this tablet (Device permissions).':'')||(run?'A job is already running on this device.':'')||(d&&s.accessibilityEnabled===false?'Accessibility service is OFF on the tablet.':'')||(d&&s.remoteLiveEnabled===false?'Live uploads are switched OFF on the tablet. Ask the tablet owner to enable “Remote live uploads”, then send STATUS.':'');
+ let dryWhy=why||(needTerm?'Select an SBA term.':'')||(d&&!pm.remoteJobs?'Remote job execution is not permitted for this tablet (Device permissions).':'')||(run?'A job is already running on this device.':'')||(d&&s.accessibilityEnabled===false?'Accessibility service is OFF on the tablet.':'');
  $('bPause').disabled=!!why||!run||run.status==='paused'||run.status==='starting';$('bResume').disabled=!!why||!run||run.status!=='paused';
  $('bStatus').disabled=$('bSync').disabled=!!why;$('bDry').disabled=!!dryWhy;$('bStart').disabled=!!startWhy;$('bStop').disabled=!!why;
  $('ctlWhy').textContent=!d?'':(why||startWhy||dryWhy||'');
@@ -413,7 +460,9 @@ function renderCsv(d,why){
  const m=csvMeta;
  $('csvInfo').innerHTML=!m?'No file chosen.':`<b>${esc(m.name)}</b><br>${m.students} students · ${m.cols} columns · ${Math.round(m.bytes/1024)} KB${m.why?`<br><b style="color:#b42318">${esc(m.why)}</b>`:''}`;
  const run=d&&activeRun(d.id);
- $('bCsv').disabled=!(d&&!why&&!run&&m&&!m.why&&csvText);
+ const kind=$('csvKind').value,csvOk=!!(d&&d.perms&&d.perms[kind==='sba'?'importSba':'importMonthly']===true);
+ if(d&&!csvOk)$('csvInfo').innerHTML+=`<br><b style="color:var(--bad)">${kind==='sba'?'SBA':'Monthly Test'} CSV import is not permitted for this tablet (Device permissions).</b>`;
+ $('bCsv').disabled=!(d&&!why&&!run&&csvOk&&m&&!m.why&&csvText);
  const cs={queued:'info',imported:'ok',failed:'bad',rejected:'bad',expired:'off'};
  $('csvRows').innerHTML=transfers.map(t=>`<tr><td data-l="Time">${esc(fmt(t.createdAt))}</td><td data-l="Device"><code>${esc(t.deviceId)}</code></td><td data-l="Kind">${t.kind==='sba'?'SBA':'Monthly Test'}</td><td data-l="Students">${esc(t.rows)}</td><td data-l="Status">${tagc(t.status,cs[t.status]||'off')}</td><td data-l="Result">${esc(t.errorMessage||(t.result?(t.result.students+' imported'):'–'))}</td></tr>`).join('')||'<tr><td colspan="6">No transfers yet.</td></tr>'}
 $('bCsv').onclick=guard(async()=>{
@@ -504,10 +553,10 @@ $('hRows').onclick=e=>{const b=e.target.closest('[data-d]'),x=e.target.closest('
 async function wipeEvents(id){for(let i=0;i<20;i++){const sn=await getDocs(query(collection(db,'sis_runs',id,'events'),limit(400)));if(!sn.docs.length)break;const b=writeBatch(db);sn.docs.forEach(d=>b.delete(d.ref));await b.commit()}}
 async function deleteRuns(ids){let n=0;
  for(const id of ids){n++;notice(`Deleting job ${n} of ${ids.length}…`);
-  await wipeEvents(id);
+  await at('deleting the activity feed',()=>wipeEvents(id));
   const b=writeBatch(db);b.delete(doc(db,'sis_runs',id));
-  const cs=await getDoc(doc(db,'sis_commands',id));if(cs.exists()&&TERM_CMD.includes(cs.data().status))b.delete(doc(db,'sis_commands',id));
-  b.set(doc(db,'sis_audit','rundel_'+id),auditData('RUN_DELETE',id,{}));await b.commit();sel.delete(id);
+  const cs=await at('reading the command record',()=>getDoc(doc(db,'sis_commands',id)));if(cs.exists()&&TERM_CMD.includes(cs.data().status))b.delete(doc(db,'sis_commands',id));
+  b.set(doc(db,'sis_audit','rundel_'+id),auditData('RUN_DELETE',id,{}));await at('deleting the job record',()=>b.commit());sel.delete(id);
   if(selRunId===id){selRunId='';watchSel()}}
  notice(`Deleted ${ids.length} job${ids.length>1?'s':''}.`)}
 const deleteFlow=guard(async ids=>{
@@ -534,13 +583,13 @@ $('hClear').onclick=guard(async()=>{
  await setDoc(doc(collection(db,'sis_audit')),auditData('LOGS_CLEAR','history',{olderThanDays:days,jobs:nr,commands:nc,csvReceipts:nv}));
  notice(`Cleared ${nr} job(s), ${nc} command(s) and ${nv} CSV receipt(s) older than ${days} days.`)});
 $('purgeAudit').onclick=guard(async()=>{
- if(!await ask({title:'Purge old audit logs',danger:true,okText:'Purge',phrases:['PURGE'],html:`<p>Permanently delete audit entries older than:</p><select id="purDays"><option value="30" selected>30 days</option><option value="60">60 days</option><option value="90">90 days</option><option value="180">180 days</option></select><p class="muted">Newer entries cannot be deleted. A permanent <b>AUDIT_PURGE</b> record (who, when, how many) is kept.</p>`}))return;
- const days=Number($('purDays')?.value||30),cut=Date.now()-days*864e5;let n=0;
- for(let i=0;i<10;i++){const sn=await getDocs(query(collection(db,'sis_audit'),where('at','<',Timestamp.fromMillis(cut)),limit(400)));
+ if(!await ask({title:'Purge old audit logs',danger:true,okText:'Purge',phrases:['PURGE'],html:`<p>Permanently delete audit entries:</p><select id="purDays"><option value="1">older than 1 day (everything except the last 24 hours)</option><option value="7" selected>older than 7 days</option><option value="30">older than 30 days</option><option value="90">older than 90 days</option></select><p class="muted">The last 24 hours cannot be deleted. A permanent <b>AUDIT_PURGE</b> record (who, when, how many) is always kept.</p>`}))return;
+ const days=Number($('purDays')?.value||7),cut=Date.now()-days*864e5;let n=0;
+ for(let i=0;i<10;i++){const sn=await at('reading old audit entries',()=>getDocs(query(collection(db,'sis_audit'),where('at','<',Timestamp.fromMillis(cut)),limit(400))));
   const del=sn.docs.filter(d=>d.data().action!=='AUDIT_PURGE');if(!del.length)break;
-  const b=writeBatch(db);del.forEach(d=>b.delete(d.ref));await b.commit();n+=del.length;if(sn.docs.length<400)break}
+  const b=writeBatch(db);del.forEach(d=>b.delete(d.ref));await at('deleting audit entries',()=>b.commit());n+=del.length;if(sn.docs.length<400)break}
  await setDoc(doc(collection(db,'sis_audit')),auditData('AUDIT_PURGE','sis_audit',{olderThanDays:days,deleted:n}));
- notice(`Purged ${n} audit entr${n===1?'y':'ies'} older than ${days} days.`)});
+ notice(n?`Purged ${n} audit entr${n===1?'y':'ies'} older than ${days} day${days>1?'s':''}.`:`Nothing to purge: no audit entries are older than ${days} day${days>1?'s':''}.`)});
 
 /* ---- student results / activity log (shared run picker) ---- */
 let selRunId='',evSel=[],selUnsub=null;
