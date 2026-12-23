@@ -65,6 +65,7 @@ object RemoteAgent {
     private var lastError = ""
     private var lastErrorAt = 0L
     private var hbPending = false
+    @Volatile private var lastHbOkAt = 0L
     private var hbPendingSince = 0L
 
     private fun db() = FirebaseFirestore.getInstance()
@@ -145,6 +146,9 @@ object RemoteAgent {
     @Volatile var lastOutcome: String = ""
 
     fun idleText(): String = if (lastOutcome.isNotEmpty()) lastOutcome else statusLine()
+
+    /** True when the last status write reached the server in the last 2.5 minutes. */
+    fun isConnected(): Boolean = System.currentTimeMillis() - lastHbOkAt < 150_000L
 
     /** One line for the main screen. */
     fun statusLine(): String {
@@ -1047,7 +1051,7 @@ object RemoteAgent {
         hbPending = true
         hbPendingSince = now
         db().collection("sis_device_status").document(deviceId).set(m)
-            .addOnSuccessListener { hbPending = false; cb?.invoke(true) }
+            .addOnSuccessListener { hbPending = false; lastHbOkAt = System.currentTimeMillis(); cb?.invoke(true) }
             .addOnFailureListener { e ->
                 hbPending = false
                 recordError("Status write failed: " + ((e as? FirebaseFirestoreException)?.code?.name ?: (e.message ?: "error")))

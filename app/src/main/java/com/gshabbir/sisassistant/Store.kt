@@ -68,8 +68,8 @@ object Store {
     }
 
     /** Students of the current tab (Monthly Test file or SBA file). */
-    fun load(c: Context): List<Student> {
-        val f = csvFile(c)
+    fun load(c: Context, sc: String = scope): List<Student> {
+        val f = csvFile(c, sc)
         if (!f.exists()) return emptyList()
         val rows = parseCsv(f.readText(Charsets.UTF_8))
         if (rows.size < 2) return emptyList()
@@ -91,6 +91,37 @@ object Store {
         if (t == "-" || l == "na" || l == "n/a") return ""
         if (Regex("^\\d+\\.0+$").matches(t)) return t.substringBefore('.')
         return t
+    }
+
+    /** Numbers for the dashboard cards of one scope. Does not touch the shared [scope] used by a running job. */
+    class Overview(
+        val total: Int, val processed: Int, val remaining: Int, val successful: Int,
+        val alreadyEntered: Int, val failed: Int, val pending: Int
+    )
+
+    fun overviewFor(c: Context, sc: String): Overview {
+        val total = totalFor(c, isSba(sc))
+        var ok = 0
+        var fail = 0
+        for ((k, v) in prefs(c).all) {
+            if (!inScope(k, sc)) continue
+            val st = v as? String ?: continue
+            if (st.startsWith("OK")) ok++ else if (st.startsWith("FAIL")) fail++
+        }
+        var same = 0
+        for ((k, v) in rec(c).all) {
+            if (!inScope(k, sc)) continue
+            val parts = (v as? String ?: continue).split("\t")
+            if (parts.getOrElse(1) { "" } == "SAME") same++
+        }
+        // pending = students that have marks in the CSV and have not been processed yet
+        var pending = 0
+        for (s in load(c, sc)) {
+            if (s.marks.values.all { it.isBlank() }) continue
+            if (prefs(c).getString(key(s.formB, sc), null) == null) pending++
+        }
+        val processed = ok + fail
+        return Overview(total, processed, maxOf(total - processed, 0), maxOf(ok - same, 0), same, fail, pending)
     }
 
     /** Saves an imported CSV. sba = true for the SBA file, false for the Monthly Test file. */

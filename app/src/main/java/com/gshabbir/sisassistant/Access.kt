@@ -48,7 +48,7 @@ object Access {
 
     fun addListener(l: () -> Unit) { listeners.addIfAbsent(l) }
     fun removeListener(l: () -> Unit) { listeners.remove(l) }
-    private fun notifyAccessChanged() { for (l in listeners) { try { l() } catch (_: Exception) { } } }
+    private fun notifyAll() { for (l in listeners) { try { l() } catch (_: Exception) { } } }
 
     // ------------------------------------------------------------------ state
     /** Legacy open mode: the administrator switched "Require device approval" OFF and nothing restricts this tablet. */
@@ -96,7 +96,7 @@ object Access {
     fun setLicenseRequired(c: Context, required: Boolean) {
         if (p(c).getBoolean("license_required", true) == required) return
         p(c).edit().putBoolean("license_required", required).apply()
-        notifyAccessChanged()
+        notifyAll()
     }
 
     // ------------------------------------------------------------------ updates from the server
@@ -134,7 +134,7 @@ object Access {
         val after = level(c)
         val permsChanged = ALL.map { sp.getBoolean("p_$it", false) } != oldPerms
         if (before != after) lastNotified = after
-        if (before != after || permsChanged) notifyAccessChanged()
+        if (before != after || permsChanged) notifyAll()
         return before != after
     }
 
@@ -143,7 +143,7 @@ object Access {
         val now = level(c)
         if (lastNotified != now) {
             lastNotified = now
-            notifyAccessChanged()
+            notifyAll()
         }
     }
 

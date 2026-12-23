@@ -85,6 +85,16 @@ class HelperService : AccessibilityService() {
         note("Select Monthly Test or SBA")
         h.post(tick)
         Access.addListener(accessListener)
+        // Setup wizard: the person just enabled Accessibility. Bring the app back to the front where Android allows it.
+        try {
+            val sp = getSharedPreferences("setup", Context.MODE_PRIVATE)
+            if (sp.getBoolean("await_acc", false)) {
+                sp.edit().putBoolean("await_acc", false).apply()
+                val back = Intent(this, MainActivity::class.java)
+                back.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+                startActivity(back)
+            }
+        } catch (_: Exception) { }
         // Remote management: (re)start the agent and tell it the Accessibility service is available.
         RemoteAgent.start(applicationContext)
         RemoteAgent.onAccessibilityChanged(true)
@@ -127,6 +137,9 @@ class HelperService : AccessibilityService() {
     }
 
     fun isRunnerPaused(): Boolean = runner?.paused == true
+
+    /** Snapshot for the tablet's Live Progress screen (running or last finished job). */
+    fun liveState(): LiveState? = runner?.live
 
     fun requestPause() {
         runner?.requestPause()

@@ -36,6 +36,13 @@ data class RunSummary(
     val interruptReason: String? = null
 )
 
+/** What the tablet's Live Progress screen shows. Real values from the running (or last) job. */
+data class LiveState(
+    val dry: Boolean, val label: String, val total: Int, val processed: Int, val ok: Int, val same: Int,
+    val failed: Int, val skipped: Int, val row: Int, val name: String, val roll: String, val stage: String,
+    val paused: Boolean, val startedAt: Long, val updatedAt: Long, val finished: Boolean, val status: String
+)
+
 /** Automation: finds each student in the SIS app by Form-B and enters Monthly Test or SBA marks. */
 class Runner(private val svc: HelperService) {
     @Volatile var stopFlag = false
@@ -58,12 +65,15 @@ class Runner(private val svc: HelperService) {
 
     // ---- live stage reporting and pause/resume ----
     @Volatile private var listenerRef: RunListener? = null
+    @Volatile var live: LiveState? = null
+        private set
     @Volatile private var curRow = 0
     @Volatile private var pauseRequested = false
     @Volatile var paused = false
         private set
 
     private fun stage(code: String) {
+        live = live?.copy(stage = code, row = curRow, updatedAt = System.currentTimeMillis())
         try { listenerRef?.onStage(curRow, code) } catch (_: Exception) { }
     }
 
@@ -877,6 +887,7 @@ class Runner(private val svc: HelperService) {
 
             // anonymised counters for the remote dashboard
             var okN = 0
+            var sameN = 0
             var failN = 0
             var skipN = 0
             var processedN = 0
@@ -886,6 +897,7 @@ class Runner(private val svc: HelperService) {
             var abortKind: String? = null
             fun tally(index: Int, code: String) {
                 processedN++
+                if (code == "SAME") sameN++
                 when {
                     code == "OK" || code == "SAME" || code == "DRY_OK" -> okN++
                     code.startsWith("SKIP") -> skipN++
@@ -895,9 +907,13 @@ class Runner(private val svc: HelperService) {
                         if (failedRows.size < 200) failedRows.add(index + 1)
                     }
                 }
+                live = live?.copy(processed = processedN, ok = okN, same = sameN, failed = failN, skipped = skipN,
+                    updatedAt = System.currentTimeMillis())
                 try { listener?.onStudent(index + 1, plannedTotal, processedN, okN, failN, skipN, code) } catch (_: Exception) { }
             }
 
+            val startedMs = System.currentTimeMillis()
+            live = LiveState(dry, label, plannedTotal, 0, 0, 0, 0, 0, 0, "", "", "starting", false, startedMs, startedMs, false, "running")
             try { listener?.onStarted(plannedTotal) } catch (_: Exception) { }
             try {
                 // Open SIS > Students > Search Students automatically (no-op when already there).
@@ -918,6 +934,7 @@ class Runner(private val svc: HelperService) {
                         // Paused between students: nothing is half-done. On resume the SIS screen is
                         // re-verified (the person may have used the tablet meanwhile) before continuing.
                         paused = true
+                        live = live?.copy(paused = true, updatedAt = System.currentTimeMillis())
                         stage("paused")
                         svc.note("Paused. Waiting for Resume")
                         try { listener?.onPaused() } catch (_: Exception) { }
@@ -926,6 +943,7 @@ class Runner(private val svc: HelperService) {
                             Thread.sleep(300)
                         }
                         paused = false
+                        live = live?.copy(paused = false, updatedAt = System.currentTimeMillis())
                         if (stopFlag) break
                         stage("resuming")
                         try { listener?.onResumed() } catch (_: Exception) { }
@@ -940,6 +958,7 @@ class Runner(private val svc: HelperService) {
                     }
                     val studentName = s.nameSis.ifBlank { s.nameForm }
                     curRow = index + 1
+                    live = live?.copy(row = index + 1, name = studentName, roll = s.roll, updatedAt = System.currentTimeMillis())
                     stage("starting")
                     svc.note("Student ${index + 1} of $total\n${s.roll} $studentName\n${if (dry) "DRY RUN" else "Processing"}")
                     if (s.formB.isBlank() || s.marks.values.all { it.isBlank() }) {
@@ -1074,6 +1093,7 @@ class Runner(private val svc: HelperService) {
                 wasStopped -> if (reasonNow.isEmpty()) "user_stop" else reasonNow
                 else -> null
             }
+            live = live?.copy(finished = true, paused = false, stage = "", status = status, updatedAt = System.currentTimeMillis())
             try {
                 listener?.onFinished(
                     RunSummary(status, plannedTotal, processedN, okN, failN, skipN, reasons, failedRows, abort, why)
