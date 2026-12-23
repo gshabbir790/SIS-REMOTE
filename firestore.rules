@@ -113,10 +113,15 @@ service cloud.firestore {
         return isAdmin()
           && n.keys().hasOnly(['deviceId', 'model', 'androidVersion', 'appVersion', 'status', 'allowed',
                                'ownerUid', 'pendingUid', 'registeredAt', 'schoolId', 'expiry', 'updatedAt',
-                               'lastSeen', 'approvedAt', 'adminLabel', 'adminNote'])
+                               'lastSeen', 'approvedAt', 'adminLabel', 'adminNote', 'perms', 'authSeq', 'authAt', 'leaseHours',
+                               'deviceName'])
           && !n.diff(o).affectedKeys().hasAny(['approvedAt', 'adminLabel', 'adminNote'])
           && n.deviceId == o.deviceId
-          && n.status in ['pending', 'active', 'locked']
+          && n.status in ['pending', 'active', 'locked', 'revoked']
+          && permsOk(n)
+          && (!('authSeq' in n) || nonNegInt(n.authSeq))
+          && (!('leaseHours' in n) || (n.leaseHours is int && n.leaseHours >= 1 && n.leaseHours <= 168))
+          && (!('deviceName' in n) || shortString(n.deviceName, 60))
           && n.allowed is bool
           && (n.allowed == (n.status == 'active'))
           // approval is only possible for a device that is bound to a verified UID
@@ -129,6 +134,24 @@ service cloud.firestore {
                   && n.allowed == false
                   && n.status == 'pending'))
           && (n.get('schoolId', '') == '' || (n.schoolId is string && exists(/databases/$(database)/documents/sis_schools/$(n.schoolId))));
+      }
+
+      // Feature permissions: only these nine keys, each a boolean. Only an administrator can write them
+      // (a tablet can change nothing but model / appVersion / androidVersion, see deviceSelfUpdate).
+      function permsOk(n) {
+        return !('perms' in n)
+          || (n.perms is map
+              && n.perms.keys().hasOnly(['remoteLive', 'localPanel', 'importMonthly', 'importSba', 'saveReport',
+                                         'resetProgress', 'floatingPanel', 'remoteJobs', 'screenPreview'])
+              && n.perms.get('remoteLive', false) is bool
+              && n.perms.get('localPanel', false) is bool
+              && n.perms.get('importMonthly', false) is bool
+              && n.perms.get('importSba', false) is bool
+              && n.perms.get('saveReport', false) is bool
+              && n.perms.get('resetProgress', false) is bool
+              && n.perms.get('floatingPanel', false) is bool
+              && n.perms.get('remoteJobs', false) is bool
+              && n.perms.get('screenPreview', false) is bool);
       }
 
       // Tablet may refresh its descriptive fields only.
@@ -160,7 +183,7 @@ service cloud.firestore {
              ['ownerUid', 'deviceId', 'lastHeartbeat', 'appVersion', 'androidVersion', 'model', 'state',
               'accessibilityEnabled', 'remoteLiveEnabled', 'tab', 'term', 'scope', 'currentRunId',
               'currentCommandId', 'lastError', 'csvMonthlyCount', 'csvSbaCount', 'okCount', 'failCount',
-              'runnerBusy'])
+              'runnerBusy', 'authState', 'ackSeq'])
         && request.resource.data.ownerUid == request.auth.uid
         && request.resource.data.deviceId == deviceId
         && request.resource.data.lastHeartbeat == request.time
@@ -180,7 +203,10 @@ service cloud.firestore {
         && nonNegInt(request.resource.data.csvMonthlyCount)
         && nonNegInt(request.resource.data.csvSbaCount)
         && nonNegInt(request.resource.data.okCount)
-        && nonNegInt(request.resource.data.failCount);
+        && nonNegInt(request.resource.data.failCount)
+        && (!('authState' in request.resource.data)
+            || request.resource.data.authState in ['active', 'pending', 'locked', 'revoked', 'suspended', 'unknown'])
+        && (!('ackSeq' in request.resource.data) || nonNegInt(request.resource.data.ackSeq));
       allow delete: if isAdmin();
     }
 
@@ -196,8 +222,8 @@ service cloud.firestore {
       // Only finished commands: together with their run's delete note, or once they are 7+ days old.
       allow delete: if isAdmin()
         && resource.data.status in ['completed', 'failed', 'stopped', 'rejected', 'expired']
-        && (existsAfter(/databases/$(database)/documents/sis_audit/$('rundel_' + commandId))
-            || resource.data.updatedAt < request.time - duration.value(7, 'd'));
+        && (resource.data.updatedAt < request.time - duration.value(7, 'd')
+            || existsAfter(/databases/$(database)/documents/sis_audit/$('rundel_' + commandId)));
 
       function validTransition(a, b) {
         return (a == 'queued'   && b in ['accepted', 'rejected', 'expired'])
@@ -266,6 +292,9 @@ service cloud.firestore {
           && dev.schoolId == c.schoolId
           && (!('expiry' in dev) || dev.expiry > request.time)
           && school.get('active', false) == true
+          // per-feature permissions set by the administrator are enforced here too
+          && (!(c.type in ['START', 'DRY_RUN']) || dev.get('perms', {}).get('remoteJobs', false) == true)
+          && (c.type != 'START' || dev.get('perms', {}).get('remoteLive', false) == true)
           // every command is audited in the same batch
           && existsAfter(/databases/$(database)/documents/sis_audit/$('cmd_' + commandId))
           && commandParamsOk(c);
@@ -392,8 +421,7 @@ service cloud.firestore {
           && (!('row' in request.resource.data) || nonNegInt(request.resource.data.row))
           && (!('code' in request.resource.data) || shortString(request.resource.data.code, 40));
         allow update: if false;
-        allow delete: if isAdmin()
-          && get(/databases/$(database)/documents/sis_runs/$(runId)).data.status in ['completed', 'failed', 'stopped', 'interrupted'];
+        allow delete: if isAdmin();
       }
     }
 
@@ -439,6 +467,8 @@ service cloud.firestore {
           && dev.schoolId == c.schoolId
           && (!('expiry' in dev) || dev.expiry > request.time)
           && school.get('active', false) == true
+          && (c.kind != 'sba' || dev.get('perms', {}).get('importSba', false) == true)
+          && (c.kind != 'monthly' || dev.get('perms', {}).get('importMonthly', false) == true)
           && existsAfter(/databases/$(database)/documents/sis_audit/$('csv_' + transferId));
       }
 
@@ -484,15 +514,15 @@ service cloud.firestore {
         && request.resource.data.action in ['LOGIN', 'DEVICE_APPROVE', 'DEVICE_LOCK', 'DEVICE_UNLOCK', 'DEVICE_BIND',
                                             'SCHOOL_CREATE', 'SCHOOL_DELETE', 'SCHOOL_ACTIVE_CHANGE',
                                             'SCHOOL_ASSIGN', 'SCHOOL_UNASSIGN', 'CONFIG_CHANGE',
-                                            'CMD_STATUS', 'CMD_SYNC', 'CMD_DRY_RUN', 'CMD_START', 'CMD_STOP', 'CMD_PAUSE', 'CMD_RESUME', 'CSV_UPLOAD', 'RUN_DELETE', 'AUDIT_PURGE', 'LOGS_CLEAR',
+                                            'CMD_STATUS', 'CMD_SYNC', 'CMD_DRY_RUN', 'CMD_START', 'CMD_STOP', 'CMD_PAUSE', 'CMD_RESUME', 'CSV_UPLOAD', 'RUN_DELETE', 'AUDIT_PURGE', 'LOGS_CLEAR', 'DEVICE_REVOKE', 'DEVICE_DELETE', 'DEVICE_REACTIVATE', 'DEVICE_PERMS',
                                             'RUN_MARK_INTERRUPTED']
         && shortString(request.resource.data.get('target', ''), 120)
         && shortString(request.resource.data.get('actorEmail', ''), 160)
         && (!('details' in request.resource.data) || (request.resource.data.details is map && request.resource.data.details.size() <= 20));
       allow update: if false;
-      // Only entries older than 30 days, and never the AUDIT_PURGE receipts themselves.
+      // Only entries older than 1 day, and never the AUDIT_PURGE receipts themselves.
       allow delete: if isAdmin()
-        && resource.data.at < request.time - duration.value(30, 'd')
+        && resource.data.at < request.time - duration.value(1, 'd')
         && resource.data.action != 'AUDIT_PURGE';
     }
 
