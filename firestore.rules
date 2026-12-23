@@ -141,8 +141,9 @@ service cloud.firestore {
       function permsOk(n) {
         return !('perms' in n)
           || (n.perms is map
-              && n.perms.keys().hasOnly(['remoteLive', 'localPanel', 'importMonthly', 'importSba', 'saveReport',
+              && n.perms.keys().hasOnly(['localUpload', 'remoteLive', 'localPanel', 'importMonthly', 'importSba', 'saveReport',
                                          'resetProgress', 'floatingPanel', 'remoteJobs', 'screenPreview'])
+              && n.perms.get('localUpload', false) is bool
               && n.perms.get('remoteLive', false) is bool
               && n.perms.get('localPanel', false) is bool
               && n.perms.get('importMonthly', false) is bool
@@ -293,8 +294,6 @@ service cloud.firestore {
           && (!('expiry' in dev) || dev.expiry > request.time)
           && school.get('active', false) == true
           // per-feature permissions set by the administrator are enforced here too
-          && (!(c.type in ['START', 'DRY_RUN']) || dev.get('perms', {}).get('remoteJobs', false) == true)
-          && (c.type != 'START' || dev.get('perms', {}).get('remoteLive', false) == true)
           // every command is audited in the same batch
           && existsAfter(/databases/$(database)/documents/sis_audit/$('cmd_' + commandId))
           && commandParamsOk(c);
@@ -467,8 +466,6 @@ service cloud.firestore {
           && dev.schoolId == c.schoolId
           && (!('expiry' in dev) || dev.expiry > request.time)
           && school.get('active', false) == true
-          && (c.kind != 'sba' || dev.get('perms', {}).get('importSba', false) == true)
-          && (c.kind != 'monthly' || dev.get('perms', {}).get('importMonthly', false) == true)
           && existsAfter(/databases/$(database)/documents/sis_audit/$('csv_' + transferId));
       }
 
