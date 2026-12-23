@@ -281,8 +281,8 @@ const online=d=>hb(d)>0&&Date.now()-hb(d)<ONLINE_MS;
 const approved=d=>d.allowed===true&&d.status==='active'&&!!d.ownerUid;
 const LIVE=['starting','running','paused'];
 const activeRun=id=>runs.find(r=>r.deviceId===id&&LIVE.includes(r.status));
-const PERMS=[['remoteJobs','Remote job execution','Allow START / DRY RUN from the dashboard'],['remoteLive','Remote live uploads','Allow LIVE uploads from the dashboard (the person at the tablet must also switch it on)'],['localPanel','Local control panel','Show the job controls on the tablet; otherwise it shows progress only'],['importMonthly','Import Monthly Test CSV','From the tablet and from the dashboard'],['importSba','Import SBA CSV','From the tablet and from the dashboard'],['saveReport','Save report','Export reports from the tablet'],['resetProgress','Reset progress','Clear saved progress on the tablet'],['floatingPanel','Floating panel','Show the floating panel over the SIS app'],['screenPreview','Screen preview','Reserved for the screen snapshot feature']];
-const DEFAULT_PERMS={remoteJobs:true,floatingPanel:true,importMonthly:true,importSba:true,saveReport:true,remoteLive:false,localPanel:false,resetProgress:false,screenPreview:false};
+const PERMS=[['localUpload','Local upload','Allow CSV import directly on the tablet'],['localPanel','Local control panel','Allow job controls on the tablet; otherwise show progress only']];
+const DEFAULT_PERMS={localUpload:false,localPanel:false,remoteJobs:true,remoteLive:true,importMonthly:true,importSba:true,saveReport:true,resetProgress:true,floatingPanel:true,screenPreview:true};
 const ackWatch={};
 const permCount=d=>d.perms?PERMS.filter(p=>d.perms[p[0]]===true).length:null;
 const permTag=d=>{const n=permCount(d);return n===null?tagc('Not set','warn'):tagc(n+' of '+PERMS.length+' allowed',n?'info':'off')};
@@ -333,10 +333,10 @@ $('devRows').onchange=e=>{const s=e.target.closest('select[data-a="assign"]');if
 
 /* ---- permissions dialog ---- */
 async function editPerms(d,title,okText){
- const cur=d.perms||DEFAULT_PERMS;
+ const cur={...DEFAULT_PERMS,...(d.perms||{})};
  const html=`<p class="muted">The administrator decides what this tablet may do. The person at the tablet cannot change these settings.</p>${PERMS.map(([k,l,h])=>`<label class="row" style="gap:10px;align-items:flex-start;margin:8px 0"><input type="checkbox" data-perm="${k}" ${cur[k]===true?'checked':''}><span><b>${esc(l)}</b><br><span class="muted">${esc(h)}</span></span></label>`).join('')}<label class="muted" style="display:block;margin-top:10px">Offline lease (hours): the tablet suspends protected actions if it cannot verify its authorization for this long</label><input id="leaseH" type="number" min="1" max="168" value="${esc(d.leaseHours||24)}">`;
  if(!await ask({title,html,okText}))return null;
- const perms={};document.querySelectorAll('#dlg [data-perm]').forEach(c=>{perms[c.dataset.perm]=c.checked});
+ const perms={...DEFAULT_PERMS};document.querySelectorAll('#dlg [data-perm]').forEach(c=>{perms[c.dataset.perm]=c.checked});
  let lease=Math.round(Number($('leaseH').value)||24);lease=Math.max(1,Math.min(168,lease));
  return{perms,lease}}
 const authBump=d=>({authSeq:(d.authSeq||0)+1,authAt:serverTimestamp(),updatedAt:serverTimestamp()});
@@ -393,8 +393,8 @@ function renderControl(){
  const why=blockReason(d),needTerm=c.tab===2&&!c.term;
  const run=d&&activeRun(d.id);
  const pm=(d&&d.perms)||{};
- let startWhy=why||(needTerm?'Select an SBA term.':'')||(d&&!pm.remoteJobs?'Remote job execution is not permitted for this tablet (Device permissions).':'')||(d&&!pm.remoteLive?'Live uploads are not permitted for this tablet (Device permissions).':'')||(run?'A job is already running on this device.':'')||(d&&s.accessibilityEnabled===false?'Accessibility service is OFF on the tablet.':'')||(d&&s.remoteLiveEnabled===false?'Live uploads are switched OFF on the tablet. Ask the tablet owner to enable “Remote live uploads”, then send STATUS.':'');
- let dryWhy=why||(needTerm?'Select an SBA term.':'')||(d&&!pm.remoteJobs?'Remote job execution is not permitted for this tablet (Device permissions).':'')||(run?'A job is already running on this device.':'')||(d&&s.accessibilityEnabled===false?'Accessibility service is OFF on the tablet.':'');
+ let startWhy=why||(needTerm?'Select an SBA term.':'')||(run?'A job is already running on this device.':'')||(d&&s.accessibilityEnabled===false?'Accessibility service is OFF on the tablet.':'')||(d&&s.remoteLiveEnabled===false?'Live uploads are switched OFF on the tablet. Ask the tablet owner to enable “Remote live uploads”, then send STATUS.':'');
+ let dryWhy=why||(needTerm?'Select an SBA term.':'')||(run?'A job is already running on this device.':'')||(d&&s.accessibilityEnabled===false?'Accessibility service is OFF on the tablet.':'');
  $('bPause').disabled=!!why||!run||run.status==='paused'||run.status==='starting';$('bResume').disabled=!!why||!run||run.status!=='paused';
  $('bStatus').disabled=$('bSync').disabled=!!why;$('bDry').disabled=!!dryWhy;$('bStart').disabled=!!startWhy;$('bStop').disabled=!!why;
  $('ctlWhy').textContent=!d?'':(why||startWhy||dryWhy||'');
@@ -460,7 +460,7 @@ function renderCsv(d,why){
  const m=csvMeta;
  $('csvInfo').innerHTML=!m?'No file chosen.':`<b>${esc(m.name)}</b><br>${m.students} students · ${m.cols} columns · ${Math.round(m.bytes/1024)} KB${m.why?`<br><b style="color:#b42318">${esc(m.why)}</b>`:''}`;
  const run=d&&activeRun(d.id);
- const kind=$('csvKind').value,csvOk=!!(d&&d.perms&&d.perms[kind==='sba'?'importSba':'importMonthly']===true);
+ const kind=$('csvKind').value,csvOk=!!d;
  if(d&&!csvOk)$('csvInfo').innerHTML+=`<br><b style="color:var(--bad)">${kind==='sba'?'SBA':'Monthly Test'} CSV import is not permitted for this tablet (Device permissions).</b>`;
  $('bCsv').disabled=!(d&&!why&&!run&&csvOk&&m&&!m.why&&csvText);
  const cs={queued:'info',imported:'ok',failed:'bad',rejected:'bad',expired:'off'};
