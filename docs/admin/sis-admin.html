@@ -508,9 +508,9 @@ function runCard(r,ctl){
  ${r.interruptReason&&r.status!=='failed'?`<div class="summary" style="margin-top:8px">${esc(STOPTXT[r.interruptReason]||r.interruptReason)}</div>`:''}${r.error?`<div class="warnbox">Error: ${esc(r.error)}</div>`:''}${failHtml(r)}${feedHtml(r.id)}</div>`}
 function failHtml(r){const f=r.failReasons||{},k=Object.keys(f);if(!k.length)return'';return`<p class="muted" style="margin:8px 0 2px">Failure reasons</p><div>${k.map(c=>`${tagc((REASON[c]||c)+': '+f[c],'bad')} `).join('')}</div>${(r.failedRows||[]).length?`<p class="muted">CSV row positions that failed: ${esc((r.failedRows||[]).join(', '))}</p>`:''}`}
 function renderLive(){
- const act=runs.filter(r=>LIVE.includes(r.status)),rec=runs.filter(r=>!LIVE.includes(r.status)).slice(0,3);
- act.concat(rec).forEach(r=>watchEvents(r.id));
- $('liveJobs').innerHTML=(act.map(r=>runCard(r,true)).join('')||'<div class="empty">'+icon('live')+'<p>No job is running right now.</p></div>')+(rec.length?'<h3>Most recent finished</h3>'+rec.map(r=>runCard(r,false)).join(''):'');
+ const act=runs.filter(r=>LIVE.includes(r.status)).sort((a,b)=>ms(b.createdAt)-ms(a.createdAt));
+ act.forEach(r=>watchEvents(r.id));
+ $('liveJobs').innerHTML=act.map(r=>runCard(r,true)).join('')||'<div class="empty">'+icon('live')+'<p>No job is running right now.</p></div>';
  const cs={queued:'info',accepted:'info',running:'info',completed:'ok',stopped:'warn',failed:'bad',rejected:'bad',expired:'off'};
  $('cmdRows').innerHTML=commands.slice(0,40).map(c=>`<tr><td data-l="Command"><code>${esc(short(c.id))}</code></td><td data-l="Type">${esc(c.type)}${c.type==='START'||c.type==='DRY_RUN'?' · '+esc(c.tab===2?'SBA '+(TERM[c.term]||''):'Monthly'):''}</td><td data-l="Device"><code>${esc(c.deviceId)}</code></td><td data-l="Status">${tagc(c.status,cs[c.status]||'off')}</td><td data-l="Created">${esc(fmt(c.createdAt))}</td><td data-l="Result">${esc(c.errorMessage||(c.result?Object.entries(c.result).map(([k,v])=>k+'='+v).join(' '):'–'))}</td></tr>`).join('')||'<tr><td colspan="6">No commands yet.</td></tr>'}
 $('liveJobs').onclick=guard(async e=>{
@@ -532,7 +532,7 @@ const sel=new Set(),TERM_RUN=['completed','failed','stopped','interrupted'],TERM
 const SORTS={new:(a,b)=>ms(b.createdAt)-ms(a.createdAt),old:(a,b)=>ms(a.createdAt)-ms(b.createdAt),fail:(a,b)=>(b.failCount||0)-(a.failCount||0),status:(a,b)=>String(a.status).localeCompare(b.status),school:(a,b)=>schoolName(a.schoolId).localeCompare(schoolName(b.schoolId))};
 function histList(){
  const q=$('hSearch').value.toLowerCase(),st=$('hStatus').value,sc=$('hSchool').value,dv=$('hDevice').value,f=$('hFrom').value?new Date($('hFrom').value+'T00:00:00').getTime():0,t=$('hTo').value?new Date($('hTo').value+'T23:59:59').getTime():Infinity;
- return runs.filter(r=>(!st||r.status===st)&&(!sc||r.schoolId===sc)&&(!dv||r.deviceId===dv)&&(ms(r.createdAt)>=f&&ms(r.createdAt)<=t)&&(!q||(r.id+' '+r.deviceId+' '+schoolName(r.schoolId)).toLowerCase().includes(q))).sort(SORTS[$('hSort').value]||SORTS.new)}
+ return runs.filter(r=>TERM_RUN.includes(r.status)&&(!st||r.status===st)&&(!sc||r.schoolId===sc)&&(!dv||r.deviceId===dv)&&(ms(r.createdAt)>=f&&ms(r.createdAt)<=t)&&(!q||(r.id+' '+r.deviceId+' '+schoolName(r.schoolId)).toLowerCase().includes(q))).sort(SORTS[$('hSort').value]||SORTS.new)}
 function renderHistory(){
  fillSel('hStatus',STATUSES);fillSel('hSchool',schools.map(s=>s.id),schoolName);fillSel('hDevice',devices.map(d=>d.id));
  const list=histList();[...sel].forEach(id=>{if(!runs.some(r=>r.id===id&&TERM_RUN.includes(r.status)))sel.delete(id)});
