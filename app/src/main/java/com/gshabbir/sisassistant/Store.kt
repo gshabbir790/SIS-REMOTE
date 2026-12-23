@@ -95,6 +95,9 @@ object Store {
 
     /** Saves an imported CSV. sba = true for the SBA file, false for the Monthly Test file. */
     fun importCsv(c: Context, text: String, sba: Boolean): Int {
+        // Enforced here so that every route (button, remote transfer) is covered.
+        if (!Access.can(c, if (sba) Access.P_IMPORT_SBA else Access.P_IMPORT_MONTHLY))
+            throw SecurityException("CSV import is not allowed on this tablet (disabled by the administrator or the device is not authorized)")
         val sc = if (sba) "sba0" else ""
         csvFile(c, sc).writeText(text, Charsets.UTF_8)
         val old = scope
@@ -121,6 +124,7 @@ object Store {
     fun failCountFor(c: Context, sc: String): Int =
         prefs(c).all.entries.count { inScope(it.key, sc) && (it.value as? String)?.startsWith("FAIL") == true }
     fun resetProgress(c: Context, sc: String) {
+        if (!Access.can(c, Access.P_RESET)) return   // not allowed: nothing is changed
         val e = prefs(c).edit()
         for (k in prefs(c).all.keys) if (inScope(k, sc)) e.remove(k)
         e.apply()

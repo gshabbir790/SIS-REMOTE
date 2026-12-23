@@ -11,6 +11,7 @@ import java.util.Locale
 object Exporter {
     /** Creates a file in Downloads/SISHelper. */
     fun saveText(ctx: Context, text: String, name: String): Boolean {
+        if (!Access.can(ctx, Access.P_SAVE_REPORT)) return false   // reports are an administrator-controlled permission
         return try {
             val v = ContentValues()
             v.put(MediaStore.Downloads.DISPLAY_NAME, name)

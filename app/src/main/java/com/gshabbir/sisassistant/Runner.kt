@@ -53,6 +53,9 @@ class Runner(private val svc: HelperService) {
     // (the local panel keeps its original behaviour because this stays false there).
     private var strictNoOverwrite = false
 
+    /** Slow internet: wait up to this long for a whole screen, but continue the moment it is ready. */
+    private val slowScreenMs = 30_000L
+
     // ---- live stage reporting and pause/resume ----
     @Volatile private var listenerRef: RunListener? = null
     @Volatile private var curRow = 0
@@ -497,16 +500,23 @@ class Runner(private val svc: HelperService) {
         stage("selecting_month")
         val mt = byId("btn_monthly_test").firstOrNull() ?: return "FAIL: Monthly Test tab not found"
         click(mt)
-        if (waitFor(8000) { if (onMonthly()) true else null } == null) return "FAIL: Monthly Test did not open"
-        Thread.sleep(600)
-        val ym = waitFor(3000) {
+        // Slow internet: wait for the whole Monthly Test screen, but go on the instant it is ready.
+        stage("waiting_screen")
+        if (waitFor(slowScreenMs) { if (onMonthly()) true else null } == null) return "FAIL: Monthly Test did not open"
+        val ym = waitFor(slowScreenMs) {
             val tx = all().filter { it.viewIdResourceName == "android:id/text1" }.map { it.t() }
             if (tx.contains(wantYear()) && tx.contains(wantMonth())) tx else null
         }
         if (ym == null) return "FAIL: Year/Month ${wantYear()} ${wantMonth()} not found"
+        // The subject rows load after the year/month lists: wait until they are present and no longer changing.
+        val count = waitFor(slowScreenMs) {
+            val a = readRows().size
+            if (a > 0) {
+                Thread.sleep(150)
+                if (readRows().size == a) a else null
+            } else null
+        } ?: 0
         stage("marks")
-
-        val count = readRows().size
         if (count == 0) return "FAIL: No subjects found"
         var changed = 0
         var same = 0
@@ -571,7 +581,7 @@ class Runner(private val svc: HelperService) {
         val errRe = Regex("select|valid|invalid|error|fail|required|must|cannot|can't|not allowed", RegexOption.IGNORE_CASE)
         val okRe = Regex("success|saved|updated", RegexOption.IGNORE_CASE)
         var confirmed = false
-        val res = waitFor(8000) {
+        val res = waitFor(25000) {
             val cb = byId("confirm_button").firstOrNull()
             if (cb != null && !confirmed) {
                 val msg = byId("content_text").firstOrNull()?.t() ?: ""
@@ -830,6 +840,9 @@ class Runner(private val svc: HelperService) {
     ): String? {
         if (running) { svc.note("Already running"); return "Already running" }
         if (tab != 1 && tab != 2) return "Invalid tab"
+        // Authorization is checked here as well as in the UI: no route can start a job without it.
+        val deny = Access.denyReason(ctx, listener != null)
+        if (deny != null) { svc.note(deny); return deny }
         if (tab == 2 && term !in 1..3) { svc.note("Select a term first"); return "Select a term first" }
         curTab = tab
         curTerm = term
@@ -898,6 +911,7 @@ class Runner(private val svc: HelperService) {
                 }
                 for ((index, s) in list.take(if (abort == null) list.size else 0).withIndex()) {
                     if (!stopFlag && svc.isScreenLockedOrOff()) stop("screen_locked")
+                    if (!stopFlag) Access.stopReasonIfBlocked(ctx)?.let { stop(it) }
                     if (stopFlag) break
                     if (!dry && limit > 0 && completedCount >= limit) break
                     if (pauseRequested) {
@@ -907,7 +921,10 @@ class Runner(private val svc: HelperService) {
                         stage("paused")
                         svc.note("Paused. Waiting for Resume")
                         try { listener?.onPaused() } catch (_: Exception) { }
-                        while (pauseRequested && !stopFlag) Thread.sleep(300)
+                        while (pauseRequested && !stopFlag) {
+                            Access.stopReasonIfBlocked(ctx)?.let { stop(it) }
+                            Thread.sleep(300)
+                        }
                         paused = false
                         if (stopFlag) break
                         stage("resuming")
@@ -955,6 +972,7 @@ class Runner(private val svc: HelperService) {
                     // the student keeps its previous status, and a later run re-checks the real SIS value
                     // before saving (duplicate protection).
                     if (!stopFlag && svc.isScreenLockedOrOff()) stop("screen_locked")
+                    if (!stopFlag) Access.stopReasonIfBlocked(ctx)?.let { stop(it) }
                     if (stopFlag && !(res.startsWith("OK") || res.startsWith("SAME") || res.startsWith("DRY:") ||
                             res.startsWith("SKIP") || res.startsWith("CHECK"))) {
                         Store.log(ctx, "[$label] ${s.roll} [${s.section}] -> INTERRUPTED ($stopReason); not counted as a student failure")
@@ -1043,7 +1061,8 @@ class Runner(private val svc: HelperService) {
             strictNoOverwrite = false
             paused = false
             pauseRequested = false
-            val deviceSide = reasonNow == "accessibility_off" || reasonNow == "screen_locked" || reasonNow == "app_interrupted"
+            val deviceSide = reasonNow == "accessibility_off" || reasonNow == "screen_locked" || reasonNow == "app_interrupted" ||
+                reasonNow == "device_locked" || reasonNow == "device_revoked" || reasonNow == "authorization_expired"
             val status = when {
                 abort != null -> "failed"
                 wasStopped && deviceSide -> "interrupted"

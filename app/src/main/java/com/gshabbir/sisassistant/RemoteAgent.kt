@@ -135,6 +135,7 @@ object RemoteAgent {
         "returning" -> "Returning to search"
         "paused" -> "Paused"
         "resuming" -> "Resuming: re-checking the SIS screen"
+        "waiting_screen" -> "Waiting for the screen to load (slow connection)"
         else -> ""
     }
 
@@ -167,6 +168,8 @@ object RemoteAgent {
     }
 
     private fun onTick() {
+        Access.evaluate(app)   // lease expiry is time-based: notice it even when offline
+        enforceNow()
         if (device == null) { connect(); return }
         if (deviceListener == null) attachDeviceListener()
         if (device?.boundToThisUid == true && cmdListener == null) attachCommandListener()
@@ -214,6 +217,7 @@ object RemoteAgent {
                 return@addSnapshotListener
             }
             if (snap != null && snap.exists()) onDeviceDoc(snap)
+            else if (snap != null && !snap.metadata.isFromCache) onDeviceDeleted()
         }
     }
 
@@ -221,15 +225,62 @@ object RemoteAgent {
         val before = device
         val st = DeviceLicense.stateFrom(deviceId, uid, snap)
         device = st
+        // The administrator's decision (status + per-feature permissions + lease) goes to the single authority.
+        val perms = HashMap<String, Boolean>()
+        val rawPerms = snap.get("perms") as? Map<*, *>
+        if (rawPerms != null) for (k in Access.ALL) perms[k] = rawPerms[k] == true
+        val accessChanged = Access.onServerState(
+            app, snap.getString("status") ?: "pending", snap.getBoolean("allowed") == true, st.boundToThisUid,
+            perms, (snap.getLong("leaseHours") ?: 24L).toInt(), snap.getLong("authSeq") ?: 0L,
+            snap.metadata.isFromCache, false
+        )
         if (st.boundToThisUid && cmdListener == null) { attachCommandListener(); recoverInterruptedRun() }
         if (!st.boundToThisUid && cmdListener != null) { cmdListener?.remove(); cmdListener = null }
         if (!st.boundToThisUid && csvListener != null) { csvListener?.remove(); csvListener = null }
-        if (!st.approved && HelperService.instance?.isRunnerBusy() == true) {
-            // Locked / un-approved / expired while a job is running: stop at once.
-            HelperService.instance?.requestStop("device_locked")
-            recordError("Device was locked or un-approved; the running job was stopped")
+        enforceNow()
+        // Acknowledge quickly so the dashboard can show that the change was really applied on the tablet.
+        if (accessChanged || before?.approved != st.approved || before?.schoolId != st.schoolId) writeHeartbeat(true)
+    }
+
+    /** Stops a running job at once when authorization is withdrawn (locked, revoked, lease expired). */
+    private fun enforceNow() {
+        val reason = Access.stopReasonIfBlocked(app) ?: return
+        val svc = HelperService.instance
+        if (svc != null && svc.isRunnerBusy()) {
+            svc.requestStop(reason)
+            recordError(reasonText(reason) ?: "Access was withdrawn; the running job was stopped")
         }
-        if (before?.approved != st.approved || before?.schoolId != st.schoolId) writeHeartbeat()
+    }
+
+    /** The administrator deleted this device. It can only come back as PENDING and needs explicit approval. */
+    private fun onDeviceDeleted() {
+        Access.onServerState(app, "revoked", false, false, emptyMap(), 24, 0L, false, true)
+        enforceNow()
+        cmdListener?.remove(); cmdListener = null
+        csvListener?.remove(); csvListener = null
+        deviceListener?.remove(); deviceListener = null
+        device = null
+        recordError("Access was revoked: this device was removed by the administrator")
+        main.postDelayed({ connect() }, 5_000)
+    }
+
+    /** "Check Access Status": ask the server right now. */
+    fun checkNow(cb: (String) -> Unit) {
+        main.post {
+            if (!started) {
+                cb("Starting\u2026")
+            } else if (deviceId.isEmpty() || device == null) {
+                connect()
+                cb("Contacting the server\u2026")
+            } else {
+                db().collection("sis_devices").document(deviceId).get(Source.SERVER)
+                    .addOnSuccessListener { snap ->
+                        if (snap.exists()) onDeviceDoc(snap) else onDeviceDeleted()
+                        cb("Updated: " + Access.statusWord(Access.level(app)))
+                    }
+                    .addOnFailureListener { cb("Could not reach the server. Check the internet connection.") }
+            }
+        }
     }
 
     // =====================================================================================
@@ -289,6 +340,8 @@ object RemoteAgent {
         if (doc.getString("targetUid") != uid) return "CSV is addressed to a different installation"
         if (st.schoolId.isBlank() || doc.getString("schoolId") != st.schoolId) return "Wrong school: the CSV is for a different school than the one assigned to this device"
         if (kind != "monthly" && kind != "sba") return "Unknown CSV kind"
+        if (kind == "sba" && !Access.can(app, Access.P_IMPORT_SBA)) return "SBA CSV import is disabled by the administrator"
+        if (kind == "monthly" && !Access.can(app, Access.P_IMPORT_MONTHLY)) return "Monthly Test CSV import is disabled by the administrator"
         if (active != null || HelperService.instance?.isRunnerBusy() == true) return "A job is running: CSV import refused"
         val rows = Store.parseCsv(text)
         if (rows.size < 2) return "The CSV has no student rows"
@@ -434,6 +487,7 @@ object RemoteAgent {
         val st = device ?: return "Device record is not loaded yet"
         if (!st.boundToThisUid) return "This tablet is not bound to this installation"
         if (!st.approved) return "Device is not approved, is locked, or its license expired"
+        if (!Access.isActive(app) && type != "STOP") return "This tablet is not authorized: " + Access.statusWord(Access.level(app))
         if (cmd["deviceId"] != deviceId) return "Command is addressed to a different device"
         if (cmd["targetUid"] != uid) return "Command is addressed to a different installation"
         if (st.schoolId.isBlank()) return "No school is assigned to this device"
@@ -464,6 +518,8 @@ object RemoteAgent {
         val overwrite = cmd["overwrite"] as? Boolean ?: return "Missing overwrite"
         val dryFlag = cmd["dryRun"] as? Boolean ?: return "Missing dryRun"
         if (dryFlag != dry) return "dryRun flag does not match the command type"
+        if (!Access.can(app, Access.P_REMOTE_JOBS)) return "Remote job execution is disabled by the administrator"
+        if (!dry && !Access.can(app, Access.P_REMOTE_LIVE)) return "Live uploads are disabled by the administrator for this tablet"
 
         // tab / term / scope must agree exactly; never silently switch term
         when (tab) {
@@ -881,7 +937,9 @@ object RemoteAgent {
         "remote_stop" -> "Stopped from the dashboard"
         "local_stop" -> "Stopped on the tablet"
         "user_stop" -> "Stopped by the user"
-        "device_locked" -> "Stopped because the administrator locked this device"
+        "device_locked" -> "Interrupted: the administrator locked this device"
+        "device_revoked" -> "Interrupted: the administrator revoked this device's access"
+        "authorization_expired" -> "Interrupted: authorization could not be verified in time (offline too long)"
         "accessibility_off" -> "Interrupted: the Accessibility service was turned off"
         "screen_locked" -> "Interrupted: the tablet screen was locked or turned off"
         "safety_stop" -> "Safety stop: could not confirm the SIS Search screen"
@@ -936,9 +994,10 @@ object RemoteAgent {
         val term = svc?.panelTerm() ?: 0
         val scope = if (tab == 2) (if (term in 1..3) "sba$term" else "sba0") else ""
         val busy = svc?.isRunnerBusy() == true || active != null
+        val lvl = Access.level(app)
         val state = when {
-            st.status == "locked" -> "locked"
-            !st.approved -> "pending"
+            lvl == Access.Level.LOCKED || lvl == Access.Level.REVOKED || lvl == Access.Level.SUSPENDED -> "locked"
+            lvl != Access.Level.ACTIVE -> "pending"
             svc == null -> "error"
             busy -> "busy"
             else -> "idle"
@@ -964,6 +1023,8 @@ object RemoteAgent {
         m["csvSbaCount"] = Store.totalFor(app, true)
         m["okCount"] = Store.okCountFor(app, scope)
         m["failCount"] = Store.failCountFor(app, scope)
+        m["authState"] = lvl.name.lowercase()
+        m["ackSeq"] = Access.authSeq(app).toInt()
         return m
     }
 

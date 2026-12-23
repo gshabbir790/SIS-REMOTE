@@ -70,6 +70,8 @@ class HelperService : AccessibilityService() {
     private var barRest: View? = null
     private var remoteStopChip: TextView? = null
     private var remoteShown = false
+    private var forcedHidden = false
+    private val accessListener: () -> Unit = { h.post { updateStatus() } }
 
     private val tick = object : Runnable {
         override fun run() { updateStatus(); h.postDelayed(this, 1000) }
@@ -82,6 +84,7 @@ class HelperService : AccessibilityService() {
         buildPanel()
         note("Select Monthly Test or SBA")
         h.post(tick)
+        Access.addListener(accessListener)
         // Remote management: (re)start the agent and tell it the Accessibility service is available.
         RemoteAgent.start(applicationContext)
         RemoteAgent.onAccessibilityChanged(true)
@@ -101,6 +104,7 @@ class HelperService : AccessibilityService() {
 
     override fun onUnbind(intent: Intent?): Boolean {
         runner?.stop("accessibility_off")
+        Access.removeListener(accessListener)
         RemoteAgent.onAccessibilityChanged(false)
         h.removeCallbacks(tick)
         panel?.let { try { wm?.removeView(it) } catch (_: Exception) { } }
@@ -168,7 +172,10 @@ class HelperService : AccessibilityService() {
     }
 
     /** Used by the app's "Show panel" button. */
-    fun reopenPanel() { h.post { state = 0; applyState() } }
+    fun reopenPanel() {
+        if (!Access.can(this, Access.P_FLOAT)) return   // the administrator controls the floating panel
+        h.post { state = 0; applyState() }
+    }
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
 
@@ -563,7 +570,8 @@ class HelperService : AccessibilityService() {
     }
 
     // ---------------- status ----------------
-    private fun remoteMode(): Boolean = RemoteAgent.isManaged() && !RemoteAgent.isLocalControlsEnabled(this)
+    /** Progress-only view unless the administrator granted local control for this tablet. */
+    private fun remoteMode(): Boolean = !Access.can(this, Access.P_LOCAL_PANEL)
 
     private fun setBar(pct: Int) {
         val f = barFill?.layoutParams as? LinearLayout.LayoutParams ?: return
@@ -616,6 +624,19 @@ class HelperService : AccessibilityService() {
     }
 
     private fun updateStatus() {
+        if (!Access.can(this, Access.P_FLOAT)) {
+            // Locked, revoked, unverified, or not permitted: the floating panel is not shown at all.
+            if (!forcedHidden) {
+                forcedHidden = true
+                panel?.visibility = View.GONE
+            }
+            return
+        }
+        if (forcedHidden) {
+            forcedHidden = false
+            applyState()
+            return
+        }
         val remote = remoteMode()
         val t: String
         if (remote) {

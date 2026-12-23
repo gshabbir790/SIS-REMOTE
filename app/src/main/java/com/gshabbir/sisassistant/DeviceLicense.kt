@@ -199,6 +199,7 @@ object DeviceLicense {
             val cfg = await(db.collection("sis_config").document("app").get())
             if (!cfg.exists()) return Result(false, "Configuration: sis_config/app is missing.", id)
             val required = cfg.getBoolean("licenseRequired") ?: true
+            Access.setLicenseRequired(context, required)
             val state = register(context)
             refreshDescriptiveFields(context, state)
             if (!required) return Result(true, "Licensing is not enabled yet.", id)
