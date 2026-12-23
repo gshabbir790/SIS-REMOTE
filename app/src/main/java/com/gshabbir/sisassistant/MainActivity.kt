@@ -324,7 +324,11 @@ class MainActivity : Activity() {
         chips.addView(Ui.chip(this, if (online) "Connected" else "Offline", if (online) 0xFF86EFAC.toInt() else 0xFFFCA5A5.toInt(), 0x26FFFFFF))
         val lp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         lp.leftMargin = d(8)
-        chips.addView(Ui.chip(this, "Authorization: " + Access.statusWord(Access.level(this)), 0xFFFDE68A.toInt(), 0x26FFFFFF), lp)
+        val auth = Access.statusWord(Access.level(this))
+        val remote = if (Access.isActive(this)) {
+            if (HelperService.instance?.isRunnerBusy() == true) " · Remote Management Busy" else " · Remote Management Ready"
+        } else ""
+        chips.addView(Ui.chip(this, "Authorization: " + auth + remote, 0xFFFDE68A.toInt(), 0x26FFFFFF), lp)
         h.addView(chips)
         return h
     }
@@ -369,10 +373,7 @@ class MainActivity : Activity() {
         val ds = addCard(col)
         val level = Access.level(this)
         kv(ds, "Device status", chipKind(Access.statusWord(level), if (level == Access.Level.ACTIVE) "ok" else "bad"))
-        kv(ds, "Firebase connection", chipKind(if (RemoteAgent.isConnected()) "Connected" else "Not connected", if (RemoteAgent.isConnected()) "ok" else "warn"))
         kv(ds, "Accessibility", chipKind(if (HelperService.instance != null) "Enabled" else "Disabled", if (HelperService.instance != null) "ok" else "bad"))
-        val busy = HelperService.instance?.isRunnerBusy() == true
-        kv(ds, "Remote management", chipKind(if (busy) "Job running" else "Ready", if (busy) "info" else "ok"))
         kv(ds, "Last synchronization", Ui.text(this, timeText(Access.lastSyncMs(this)), 13f, th.ink))
         val allowed = Access.ALL.count { Access.granted(this, it) }
         kv(ds, "Administrator permissions", if (Access.permissionsSet(this)) chipKind("$allowed of ${Access.ALL.size} allowed", "info") else chipKind("Not set yet", "warn"))
@@ -441,20 +442,7 @@ class MainActivity : Activity() {
     }
 
     private fun quickActions(col: LinearLayout) {
-        val setup = ArrayList<LinearLayout>()
-        if (Access.can(this, Access.P_LOCAL_UPLOAD)) setup.add(tile("import", "Monthly Test CSV", "Import students and marks", th.pri) {
-            if (Access.can(this, Access.P_LOCAL_UPLOAD)) pickCsv(false) else denied("Monthly Test CSV import")
-        })
-        if (Access.can(this, Access.P_LOCAL_UPLOAD)) setup.add(tile("import", "SBA CSV", "Import students and marks", th.pri) {
-            if (Access.can(this, Access.P_LOCAL_UPLOAD)) pickCsv(true) else denied("SBA CSV import")
-        })
-        setup.add(tile("person", "Accessibility", if (HelperService.instance != null) "Enabled" else "Tap to enable", th.pri) { openAccessibility() })
-        setup.add(tile("battery", "Battery", "Allow background work", th.pri) {
-            startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
-        })
-        title(col, "SETUP")
-        tiles(col, setup)
-
+        // Setup and device management are available in Settings only.
         val proc = ArrayList<LinearLayout>()
         if (Access.can(this, Access.P_FLOAT)) proc.add(tile("panel", "Floating panel", "Show over the SIS app", th.pri) {
             val svc = HelperService.instance
@@ -470,14 +458,7 @@ class MainActivity : Activity() {
         title(col, "REPORTS")
         tiles(col, rep)
 
-        val dev = ArrayList<LinearLayout>()
-        dev.add(tile("shield", "Access status", "Check with the server", th.pri) {
-            toast("Checking\u2026")
-            RemoteAgent.checkNow { m -> runOnUiThread { toast(m); render(true) } }
-        })
-        if (Access.can(this, Access.P_RESET)) dev.add(tile("reset", "Reset progress", "Clear saved results", th.bad) { resetFlow() })
-        title(col, "DEVICE MANAGEMENT")
-        tiles(col, dev)
+
     }
 
     // ---------------------------------------------------------------- Live progress
@@ -680,6 +661,29 @@ class MainActivity : Activity() {
 
     // ---------------------------------------------------------------- Settings
     private fun settingsContent(col: LinearLayout) {
+        val setup = ArrayList<LinearLayout>()
+        if (Access.can(this, Access.P_LOCAL_UPLOAD)) setup.add(tile("import", "Monthly Test CSV", "Import students and marks", th.pri) {
+            if (Access.can(this, Access.P_LOCAL_UPLOAD)) pickCsv(false) else denied("Monthly Test CSV import")
+        })
+        if (Access.can(this, Access.P_LOCAL_UPLOAD)) setup.add(tile("import", "SBA CSV", "Import students and marks", th.pri) {
+            if (Access.can(this, Access.P_LOCAL_UPLOAD)) pickCsv(true) else denied("SBA CSV import")
+        })
+        setup.add(tile("person", "Accessibility", if (HelperService.instance != null) "Enabled" else "Tap to enable", th.pri) { openAccessibility() })
+        setup.add(tile("battery", "Battery", "Allow background work", th.pri) {
+            startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+        })
+        title(col, "SETUP")
+        tiles(col, setup)
+
+        val dev = ArrayList<LinearLayout>()
+        dev.add(tile("shield", "Access status", "Check with the server", th.pri) {
+            toast("Checking\u2026")
+            RemoteAgent.checkNow { m -> runOnUiThread { toast(m); render(true) } }
+        })
+        if (Access.can(this, Access.P_RESET)) dev.add(tile("reset", "Reset progress", "Clear saved results", th.bad) { resetFlow() })
+        title(col, "DEVICE MANAGEMENT")
+        tiles(col, dev)
+
         title(col, "THIS DEVICE")
         val dc = addCard(col)
         kv(dc, "Device", Ui.text(this, Build.MODEL ?: "Android tablet", 13f, th.ink, true))
@@ -699,8 +703,6 @@ class MainActivity : Activity() {
 
         title(col, "ACTIONS")
         val actions = ArrayList<LinearLayout>()
-        actions.add(tile("person", "Accessibility", "Open Android settings", th.pri) { openAccessibility() })
-        actions.add(tile("battery", "Battery", "Allow background work", th.pri) { startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) })
         actions.add(tile("shield", "Check access", "Ask the server now", th.pri) {
             toast("Checking\u2026")
             RemoteAgent.checkNow { m -> runOnUiThread { toast(m); render(true) } }
