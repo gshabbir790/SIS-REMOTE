@@ -24,6 +24,7 @@ import java.util.concurrent.CopyOnWriteArrayList
 object Access {
     const val P_REMOTE_LIVE = "remoteLive"
     const val P_LOCAL_PANEL = "localPanel"
+    const val P_LOCAL_UPLOAD = "localUpload"
     const val P_IMPORT_MONTHLY = "importMonthly"
     const val P_IMPORT_SBA = "importSba"
     const val P_SAVE_REPORT = "saveReport"
@@ -32,10 +33,10 @@ object Access {
     const val P_REMOTE_JOBS = "remoteJobs"
     const val P_SCREEN = "screenPreview"
 
-    val ALL = listOf(
-        P_REMOTE_LIVE, P_LOCAL_PANEL, P_IMPORT_MONTHLY, P_IMPORT_SBA, P_SAVE_REPORT,
-        P_RESET, P_FLOAT, P_REMOTE_JOBS, P_SCREEN
-    )
+    // Only these two features are controlled by the administrator.
+    val ALL = listOf(P_LOCAL_UPLOAD, P_LOCAL_PANEL)
+    private fun defaultAllowed(perm: String) = perm != P_LOCAL_UPLOAD && perm != P_LOCAL_PANEL
+
 
     enum class Level { ACTIVE, PENDING, LOCKED, REVOKED, SUSPENDED, UNKNOWN }
 
@@ -82,11 +83,11 @@ object Access {
     fun can(c: Context, perm: String): Boolean {
         val stored = p(c).getString("level", "unknown") ?: "unknown"
         if (openMode(c, stored)) return true
-        return level(c) == Level.ACTIVE && p(c).getBoolean("p_$perm", false)
+        return level(c) == Level.ACTIVE && (defaultAllowed(perm) || p(c).getBoolean("p_$perm", false))
     }
 
     /** Administrator's raw setting for display (independent of the current level). */
-    fun granted(c: Context, perm: String): Boolean = p(c).getBoolean("p_$perm", false)
+    fun granted(c: Context, perm: String): Boolean = defaultAllowed(perm) || p(c).getBoolean("p_$perm", false)
 
     fun permissionsSet(c: Context): Boolean = p(c).getBoolean("perms_set", false)
     fun lastSyncMs(c: Context): Long = p(c).getLong("verified_at", 0L)

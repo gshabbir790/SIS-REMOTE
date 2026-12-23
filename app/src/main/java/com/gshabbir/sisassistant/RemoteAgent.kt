@@ -97,7 +97,7 @@ object RemoteAgent {
 
     /** Local opt-in: a remote LIVE upload is refused unless the tablet's owner switched this on. */
     fun isRemoteLiveEnabled(context: Context): Boolean =
-        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean("remote_live", false)
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean("remote_live", true)
 
     fun setRemoteLiveEnabled(context: Context, on: Boolean) {
         context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean("remote_live", on).apply()

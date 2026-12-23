@@ -63,15 +63,8 @@ class MainActivity : Activity() {
     private val accessListener: () -> Unit = { runOnUiThread { render(false) } }
 
     private val permLabels = listOf(
-        Access.P_REMOTE_JOBS to "Remote job execution",
-        Access.P_REMOTE_LIVE to "Remote live uploads",
-        Access.P_LOCAL_PANEL to "Local control panel",
-        Access.P_IMPORT_MONTHLY to "Import Monthly Test CSV",
-        Access.P_IMPORT_SBA to "Import SBA CSV",
-        Access.P_SAVE_REPORT to "Save report",
-        Access.P_RESET to "Reset progress",
-        Access.P_FLOAT to "Floating panel",
-        Access.P_SCREEN to "Screen preview"
+        Access.P_LOCAL_UPLOAD to "Local upload",
+        Access.P_LOCAL_PANEL to "Local control panel"
     )
 
     // =========================================================================================
@@ -128,7 +121,6 @@ class MainActivity : Activity() {
         if (!sp().getBoolean("welcomed", false)) return 0
         if (HelperService.instance == null) return 2
         if (!sp().getBoolean("live_seen", false)) return 3
-        if (!sp().getBoolean("local_seen", false)) return 4
         return 5
     }
 
@@ -450,11 +442,11 @@ class MainActivity : Activity() {
 
     private fun quickActions(col: LinearLayout) {
         val setup = ArrayList<LinearLayout>()
-        if (Access.can(this, Access.P_IMPORT_MONTHLY)) setup.add(tile("import", "Monthly Test CSV", "Import students and marks", th.pri) {
-            if (Access.can(this, Access.P_IMPORT_MONTHLY)) pickCsv(false) else denied("Monthly Test CSV import")
+        if (Access.can(this, Access.P_LOCAL_UPLOAD)) setup.add(tile("import", "Monthly Test CSV", "Import students and marks", th.pri) {
+            if (Access.can(this, Access.P_LOCAL_UPLOAD)) pickCsv(false) else denied("Monthly Test CSV import")
         })
-        if (Access.can(this, Access.P_IMPORT_SBA)) setup.add(tile("import", "SBA CSV", "Import students and marks", th.pri) {
-            if (Access.can(this, Access.P_IMPORT_SBA)) pickCsv(true) else denied("SBA CSV import")
+        if (Access.can(this, Access.P_LOCAL_UPLOAD)) setup.add(tile("import", "SBA CSV", "Import students and marks", th.pri) {
+            if (Access.can(this, Access.P_LOCAL_UPLOAD)) pickCsv(true) else denied("SBA CSV import")
         })
         setup.add(tile("person", "Accessibility", if (HelperService.instance != null) "Enabled" else "Tap to enable", th.pri) { openAccessibility() })
         setup.add(tile("battery", "Battery", "Allow background work", th.pri) {
@@ -469,7 +461,6 @@ class MainActivity : Activity() {
             if (svc != null) svc.reopenPanel() else toast("First enable SIS Assistant in Accessibility settings")
         })
         proc.add(tile("pulse", "Live progress", "Watch the running job", th.pri) { tab = "live"; render(true) })
-        if (Access.can(this, Access.P_REMOTE_LIVE)) proc.add(tile("wifi", "Remote live uploads", if (RemoteAgent.isRemoteLiveEnabled(this)) "ON" else "OFF", th.pri) { toggleRemoteLive() })
         title(col, "PROCESSING")
         tiles(col, proc)
 
@@ -698,9 +689,9 @@ class MainActivity : Activity() {
         kv(dc, "Offline lease", Ui.text(this, "${Access.leaseHours(this)} hours", 13f, th.ink))
         kv(dc, "App version", Ui.text(this, DeviceLicense.appVersion(this), 13f, th.ink))
 
-        title(col, "PERMISSIONS SET BY THE ADMINISTRATOR")
+        title(col, "ADMINISTRATOR CONTROLS")
         val pc = addCard(col)
-        if (!Access.permissionsSet(this)) pc.addView(Ui.text(this, "The administrator has not granted any feature to this tablet yet.", 13f, th.warn))
+        
         for ((k, label) in permLabels) {
             val on = Access.granted(this, k)
             kv(pc, label, chipKind(if (on) "Allowed" else "Not allowed", if (on) "ok" else "off"))
@@ -710,7 +701,6 @@ class MainActivity : Activity() {
         val actions = ArrayList<LinearLayout>()
         actions.add(tile("person", "Accessibility", "Open Android settings", th.pri) { openAccessibility() })
         actions.add(tile("battery", "Battery", "Allow background work", th.pri) { startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) })
-        if (Access.can(this, Access.P_REMOTE_LIVE)) actions.add(tile("wifi", "Remote live uploads", if (RemoteAgent.isRemoteLiveEnabled(this)) "ON (tap to turn OFF)" else "OFF (tap to allow)", th.pri) { toggleRemoteLive() })
         actions.add(tile("shield", "Check access", "Ask the server now", th.pri) {
             toast("Checking\u2026")
             RemoteAgent.checkNow { m -> runOnUiThread { toast(m); render(true) } }
@@ -720,7 +710,6 @@ class MainActivity : Activity() {
             render(true)
         })
         tiles(col, actions)
-        if (!Access.can(this, Access.P_REMOTE_LIVE)) col.addView(Ui.text(this, "Remote live uploads: disabled by the administrator.", 12f, th.muted))
     }
 
     // =========================================================================================
@@ -793,7 +782,7 @@ class MainActivity : Activity() {
         val dots = LinearLayout(this)
         dots.orientation = LinearLayout.HORIZONTAL
         dots.gravity = Gravity.CENTER
-        for (i in 0 until 6) {
+        for (i in listOf(0, 2, 3, 5)) {
             val dot = View(this)
             dot.background = Ui.round(this, if (i <= step) th.pri else th.line, 6)
             val lp = LinearLayout.LayoutParams(d(if (i == step) 26 else 10), d(8))
@@ -867,34 +856,13 @@ class MainActivity : Activity() {
                 primary("Enable Accessibility") { openAccessibility() }
             }
             3 -> {
-                heading("wifi", "Remote Live Uploads", "This lets your administrator start live uploads on this tablet from the dashboard.")
-                if (!Access.granted(this, Access.P_REMOTE_LIVE)) {
-                    col.addView(chipKind("Disabled by administrator", "warn"))
-                    col.addView(Ui.text(this, "This tablet cannot enable it. Ask your administrator if you need it.", 13f, th.muted), Ui.lp(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, 10, 10, this))
-                    primary("Continue") { sp().edit().putBoolean("live_seen", true).apply(); render(true) }
-                } else {
-                    col.addView(chipKind(if (RemoteAgent.isConnected()) "Server connection OK" else "Not connected to the server yet", if (RemoteAgent.isConnected()) "ok" else "warn"))
-                    col.addView(Ui.text(this, "Turn it on only while you are present and the SIS app is ready. A Dry Run never needs it.", 13f, th.muted), Ui.lp(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, 10, 10, this))
-                    primary("Enable Remote Live Uploads") {
-                        if (!Access.can(this, Access.P_REMOTE_LIVE)) {
-                            denied("Remote live uploads")
-                        } else if (!RemoteAgent.isConnected()) {
-                            toast("Not connected to the server yet. Check the internet and try again in a moment.")
-                        } else {
-                            RemoteAgent.setRemoteLiveEnabled(this, true)
-                            sp().edit().putBoolean("live_seen", true).apply()
-                            render(true)
-                        }
-                    }
-                    secondary("Not now") { sp().edit().putBoolean("live_seen", true).apply(); render(true) }
+                heading("wifi", "Remote Live Uploads", "Remote live uploads are enabled for approved devices. The administrator can start jobs from the dashboard with explicit confirmation.")
+                col.addView(chipKind("Enabled by default", "ok"))
+                primary("Continue") {
+                    RemoteAgent.setRemoteLiveEnabled(this, true)
+                    sp().edit().putBoolean("live_seen", true).apply()
+                    render(true)
                 }
-            }
-            4 -> {
-                heading("panel", "Local Control", "The administrator decides whether this tablet shows job controls.")
-                val on = Access.can(this, Access.P_LOCAL_PANEL)
-                col.addView(chipKind(if (on) "Local control allowed" else "Progress only", if (on) "ok" else "info"))
-                col.addView(Ui.text(this, if (on) "The floating panel will show the job controls." else "The floating panel will show progress and a Stop button. Jobs are started by your administrator.", 13f, th.muted), Ui.lp(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, 10, 10, this))
-                primary("Continue") { sp().edit().putBoolean("local_seen", true).apply(); render(true) }
             }
             else -> {
                 heading("check", "Setup Complete", "This tablet is ready to use.")
@@ -905,9 +873,8 @@ class MainActivity : Activity() {
                 item("Administrator authorization", Access.isActive(this), Access.statusWord(Access.level(this)))
                 item("Accessibility service", HelperService.instance != null, if (HelperService.instance != null) "Enabled" else "Off")
                 item("Remote connection", RemoteAgent.isConnected(), if (RemoteAgent.isConnected()) "Connected" else "Not yet")
-                item("Live uploads", true, if (!Access.granted(this, Access.P_REMOTE_LIVE)) "Disabled by administrator" else if (RemoteAgent.isRemoteLiveEnabled(this)) "ON" else "OFF")
-                val allowed = Access.ALL.count { Access.granted(this, it) }
-                item("Device permissions", Access.permissionsSet(this), if (Access.permissionsSet(this)) "$allowed of ${Access.ALL.size} allowed" else "Not set yet")
+                item("Live uploads", RemoteAgent.isRemoteLiveEnabled(this), if (RemoteAgent.isRemoteLiveEnabled(this)) "ON" else "OFF")
+                item("Device authorization", Access.isActive(this), Access.statusWord(Access.level(this)))
                 col.addView(c, Ui.lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0, 10, this))
                 primary("Open Dashboard") { sp().edit().putBoolean("done", true).apply(); tab = "home"; render(true) }
             }
