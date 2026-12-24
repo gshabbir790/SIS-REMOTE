@@ -900,18 +900,24 @@ class Runner(private val svc: HelperService) {
         if (!setText(field, b)) return fail("READ ERROR", "Search input failed")
         val search = byId("btn_search").firstOrNull() ?: return fail("READ ERROR", "Search button missing")
         if (!click(search)) return fail("READ ERROR", "Search failed")
-        // Do not use the fuzzy-name fallback used by the marks-entry workflow.
-        val row = waitFor(12000) {
-            val rv = byId("rv_students").firstOrNull()
-            var match: AccessibilityNodeInfo? = null
-            if (rv != null) for (i in 0 until rv.childCount) {
-                val n = rv.getChild(i) ?: continue; val texts = ArrayList<String>(); collectNodeTexts(n,texts)
-                if (texts.any { Verification.key(it) == b && it.any { ch -> ch.isDigit() } }) { match = n; break }
+        // Search results may omit B-Form or format it with other text. Use the
+        // existing SIS row locator only to OPEN a candidate; never read marks
+        // until the profile's exact B-Form and name have been verified below.
+        fun candidate(): AccessibilityNodeInfo? {
+            val rv = byId("rv_students").firstOrNull() ?: return null
+            for (i in 0 until rv.childCount) {
+                val row = rv.getChild(i) ?: continue
+                val texts = ArrayList<String>(); collectNodeTexts(row, texts)
+                if (texts.any { Verification.key(it) == b && it.any { ch -> ch.isDigit() } }) return row
             }
-            match
-        } ?: return fail("STUDENT NOT FOUND", "No exact B-Form in search results")
-        if (!click(row)) return fail("READ ERROR", "Could not open profile")
-        if (waitFor(9000) { if (onUpdate()) true else null } == null) return fail("READ ERROR", "Profile did not open")
+            return findRow(s.optString("name"), s.optString("section"), b)
+        }
+        val row = waitFor(slowScreenMs) { candidate() }
+            ?: return fail("STUDENT NOT FOUND", "No matching search result row; profile not opened")
+        live = live?.copy(stage="opening_student_profile")
+        if (!click(row)) return fail("READ ERROR", "Search result row did not accept click")
+        val profile = waitFor(slowScreenMs) { if (onUpdate() && !onSearch()) true else null }
+        if (profile == null) return fail("READ ERROR", "Student profile did not open after row click; inspect SIS screen")
         val shownB = Verification.key(byId("et_form_b").firstOrNull()?.t().orEmpty())
         val name = byId("et_student_name").firstOrNull()?.t().orEmpty()
         if (shownB != b || name.isBlank() || sim(name,s.optString("name")) < 0.8) {
