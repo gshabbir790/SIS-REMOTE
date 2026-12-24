@@ -546,6 +546,15 @@ class MainActivity : Activity() {
             val error = svc.startVerification(limit)
             if (error != null) toast(error) else { tab = "live"; render(true) }
         }
+        if (Access.can(this, Access.P_LOCAL_UPLOAD)) {
+            verify.addView(Ui.button(this, "Import verification CSV", th, false) {
+                if (HelperService.instance?.isRunnerBusy() == true) toast("Wait for the current job")
+                else {
+                    val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply { addCategory(Intent.CATEGORY_OPENABLE); type = "*/*" }
+                    startActivityForResult(intent, 42)
+                }
+            })
+        }
         if (Access.can(this, Access.P_SAVE_REPORT)) {
             verify.addView(Ui.button(this, "Verify first 5 students", th) { startVerify(5) })
             verify.addView(Ui.button(this, "Start / Resume full verification", th) { startVerify(0) })
@@ -776,6 +785,23 @@ class MainActivity : Activity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         val uri = data?.data
+        if (requestCode == 42 && resultCode == RESULT_OK && uri != null) {
+            if (!Access.can(this, Access.P_LOCAL_UPLOAD)) { denied("Verification CSV import"); return }
+            if (HelperService.instance?.isRunnerBusy() == true) { toast("Wait for the current job"); return }
+            try {
+                val text = contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: error("Cannot read CSV")
+                val master = Verification.parseMaster(text)
+                AlertDialog.Builder(this).setTitle("Import verification CSV?")
+                    .setMessage("${master.length()} students. This replaces the local verification list and clears its previous verification results. SIS is not changed.")
+                    .setPositiveButton("Import") { _, _ ->
+                        if (!Access.can(this, Access.P_LOCAL_UPLOAD)) denied("Verification CSV import")
+                        else if (HelperService.instance?.isRunnerBusy() == true) toast("Wait for the current job")
+                        else try { Verification.importMaster(this, master); toast("${master.length()} students imported"); render(true) }
+                        catch (e: Exception) { toast("Import error: " + e.message) }
+                    }.setNegativeButton("Cancel", null).show()
+            } catch (e: Exception) { toast("Verification CSV error: " + e.message) }
+            return
+        }
         if (requestCode == 1 && resultCode == RESULT_OK && uri != null) {
             try {
                 val text = contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""

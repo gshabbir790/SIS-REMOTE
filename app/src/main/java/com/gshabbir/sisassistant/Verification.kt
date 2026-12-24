@@ -12,7 +12,49 @@ import java.util.zip.ZipOutputStream
 
 /** Local-only verification state. Never shared with remote management. */
 object Verification {
-    fun master(c: Context): JSONArray = JSONArray(c.assets.open("monthly_verification_master.json").bufferedReader().use { it.readText() })
+    fun master(c: Context): JSONArray {
+        val imported = prefs(c).getString("master", null)
+        return if (imported != null) JSONArray(imported) else JSONArray(c.assets.open("monthly_verification_master.json").bufferedReader().use { it.readText() })
+    }
+    /** Validate the complete CSV before replacing any local data. */
+    fun parseMaster(csv: String): JSONArray {
+        val text = csv.removePrefix("\uFEFF")
+        val rows = mutableListOf<List<String>>()
+        var row = mutableListOf<String>(); val field = StringBuilder(); var quoted = false; var closed = false; var i = 0
+        fun endField() { row.add(field.toString().trim()); field.setLength(0); closed = false }
+        fun endRow() { endField(); if (row.any { it.isNotBlank() }) rows.add(row); row = mutableListOf() }
+        while (i < text.length) {
+            val ch = text[i]
+            if (quoted) {
+                if (ch == '"') { if (i+1 < text.length && text[i+1] == '"') { field.append('"'); i++ } else { quoted = false; closed = true } }
+                else field.append(ch)
+            } else when (ch) {
+                '"' -> { require(field.isEmpty() && !closed) { "Invalid CSV quote" }; quoted = true }
+                ',' -> endField()
+                '\n', '\r' -> { endRow(); if (ch == '\r' && i+1 < text.length && text[i+1] == '\n') i++ }
+                else -> { require(!closed || ch.isWhitespace()) { "Invalid CSV after quote" }; field.append(ch) }
+            }
+            i++
+        }
+        require(!quoted) { "Unclosed CSV quote" }; if (field.isNotEmpty() || row.isNotEmpty() || closed) endRow()
+        require(rows.size >= 2) { "CSV has no student records" }
+        val headers = rows.first().map { it.lowercase(Locale.ROOT).replace(Regex("[^a-z0-9]"), "") }
+        val required = listOf("section", "studentname", "fathername", "bform", "enrollmentnumber")
+        require(required.all { h -> headers.count { it == h } == 1 }) { "Required headers: Section, Student Name, Father Name, B-Form, Enrollment Number" }
+        val indexes = required.map { headers.indexOf(it) }; val seen = mutableSetOf<String>(); val out = JSONArray()
+        for ((n, r) in rows.drop(1).withIndex()) {
+            require(r.size == headers.size) { "CSV row ${n+2}: wrong column count" }
+            val v = indexes.map { r[it] }; val b = key(v[3])
+            require(v[0].isNotBlank() && v[1].isNotBlank() && v[2].isNotBlank() && v[4].isNotBlank()) { "CSV row ${n+2}: missing identity field" }
+            require(b.length == 13 && v[3].all { it.isDigit() || it == '-' || it.isWhitespace() }) { "CSV row ${n+2}: invalid B-Form" }
+            require(seen.add(b)) { "CSV row ${n+2}: duplicate B-Form" }
+            out.put(JSONObject().put("section",v[0]).put("name",v[1]).put("father",v[2]).put("b",b).put("enrollment",v[4]))
+        }
+        return out
+    }
+    fun importMaster(c: Context, master: JSONArray) {
+        check(prefs(c).edit().putString("master", master.toString()).remove("records").commit()) { "Could not save CSV" }
+    }
     private fun prefs(c: Context) = c.getSharedPreferences("monthly_verification_v1", Context.MODE_PRIVATE)
     fun records(c: Context): JSONObject = try { JSONObject(prefs(c).getString("records", "{}") ?: "{}") } catch (_: Exception) { JSONObject() }
     fun key(s: String) = s.filter { it.isDigit() }
@@ -21,7 +63,7 @@ object Verification {
         val r = records(c); r.put(key(b), result)
         check(prefs(c).edit().putString("records", r.toString()).commit()) { "Could not save verification progress" }
     }
-    fun clear(c: Context) { prefs(c).edit().clear().commit() }
+    fun clear(c: Context) { prefs(c).edit().remove("records").commit() }
     fun export(c: Context, completion: String): Boolean {
         if (!Access.can(c, Access.P_SAVE_REPORT)) return false
         val master = master(c); val records = records(c)
