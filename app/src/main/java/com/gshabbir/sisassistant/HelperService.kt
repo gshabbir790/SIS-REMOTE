@@ -126,6 +126,9 @@ class HelperService : AccessibilityService() {
     fun note(msg: String) { noteText = msg }
 
     // ---------------- remote management hooks (called by RemoteAgent on the main thread) ----------------
+    /** Local-only, read-only verification; shares the runner lock with entry jobs. */
+    fun startVerification(limit: Int): String? = runner?.startVerification(limit) ?: if (runner == null) "Accessibility service not ready" else null
+
     fun isRunnerBusy(): Boolean = runner?.running == true
     fun panelTab(): Int = tab
     fun panelTerm(): Int = term

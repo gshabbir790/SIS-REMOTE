@@ -535,6 +535,32 @@ class MainActivity : Activity() {
     // ---------------------------------------------------------------- Reports
     private fun reportsContent(col: LinearLayout) {
         title(col, "REPORTS")
+        val verify = addCard(col)
+        verify.addView(Ui.text(this, "Monthly Test Verification", 16f, th.ink, true))
+        val saved = Verification.records(this).length()
+        val total = Verification.master(this).length()
+        verify.addView(Ui.text(this, "$saved / $total records saved · Read-only SIS report", 12f, th.muted))
+        fun startVerify(limit: Int) {
+            val svc = HelperService.instance
+            if (svc == null) { toast("Enable Accessibility first"); return }
+            val error = svc.startVerification(limit)
+            if (error != null) toast(error) else { tab = "live"; render(true) }
+        }
+        if (Access.can(this, Access.P_SAVE_REPORT)) {
+            verify.addView(Ui.button(this, "Verify first 5 students", th) { startVerify(5) })
+            verify.addView(Ui.button(this, "Start / Resume full verification", th) { startVerify(0) })
+            verify.addView(Ui.button(this, "Export verification Excel", th, false) {
+                if (HelperService.instance?.isRunnerBusy() == true) toast("Wait for the current job")
+                else toast(if (Verification.export(this, "exported")) "Saved in Downloads/SISHelper" else "Export failed")
+            })
+            verify.addView(Ui.button(this, "Clear verification progress", th, false) {
+                if (HelperService.instance?.isRunnerBusy() == true) toast("Wait for the current job")
+                else AlertDialog.Builder(this).setTitle("Clear verification progress?")
+                    .setMessage("Only local verification results will be cleared. SIS is not changed.")
+                    .setPositiveButton("Clear") { _, _ -> Verification.clear(this); render(true) }
+                    .setNegativeButton("Cancel", null).show()
+            })
+        }
         val scopes = listOf("" to "Monthly Test", "sba1" to "SBA - 1st Term", "sba2" to "SBA - 2nd Term", "sba3" to "SBA - Final Term")
         for ((sc, label) in scopes) {
             val o = Store.overviewFor(this, sc)

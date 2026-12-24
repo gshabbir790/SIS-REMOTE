@@ -829,6 +829,174 @@ class Runner(private val svc: HelperService) {
         else -> "FAILED_OTHER"
     }
 
+    /** Separate read-only workflow. No call to process(), fillMonthly(), or fillSba(). */
+    fun startVerification(limit: Int = 0): String? {
+        if (running) return "Already running"
+        Access.denyReason(ctx, false)?.let { return it }
+        if (!Access.can(ctx, Access.P_SAVE_REPORT)) return "Report export is not allowed"
+        val master = Verification.master(ctx)
+        val keys = (0 until master.length()).map { Verification.key(master.getJSONObject(it).optString("b")) }
+        if (keys.any { it.length != 13 } || keys.distinct().size != keys.size) return "Invalid or duplicate B-Form in master"
+        stopFlag = false; stopReason = ""; pauseRequested = false; paused = false; running = true
+        val started = System.currentTimeMillis()
+        val end = if (limit > 0) minOf(limit, master.length()) else master.length()
+        live = LiveState(true, "Monthly verification", end, 0, 0, 0, 0, 0, 0, "", "", "starting", false, started, started, false, "running")
+        val thread = Thread {
+            var completion = "stopped"
+            try {
+                val saved = Verification.records(ctx)
+                var done = 0; var ok = 0; var failed = 0
+                for (i in 0 until end) {
+                    if (stopFlag) break
+                    Access.denyReason(ctx, false)?.let { stop(it) }
+                    if (svc.isScreenLockedOrOff()) stop("screen_locked")
+                    while (pauseRequested && !stopFlag) { paused = true; live = live?.copy(paused = true); Thread.sleep(200) }
+                    paused = false
+                    if (stopFlag) break
+                    val s = master.getJSONObject(i); val b = Verification.key(s.getString("b"))
+                    val old = saved.optJSONObject(b)
+                    if (old != null && old.optString("status") == "VERIFIED") {
+                        done++; ok++; live = live?.copy(processed=done, ok=ok, skipped=(live?.skipped ?: 0)+1); continue
+                    }
+                    live = live?.copy(row=i+1, name=s.optString("name"), roll=s.optString("enrollment"), stage="searching")
+                    svc.note("Verification ${i+1}/$end: ${s.optString("name")}")
+                    val result = try { verifyStudent(s) } catch (e: Exception) {
+                        org.json.JSONObject().put("status", "READ ERROR").put("error", e.javaClass.simpleName)
+                    }
+                    // Never persist a partially read student on interruption; retry on next run.
+                    if (stopFlag) break
+                    Verification.save(ctx, b, result)
+                    done++; if (result.optString("status") == "VERIFIED") ok++ else failed++
+                    live = live?.copy(processed=done, ok=ok, failed=failed, updatedAt=System.currentTimeMillis())
+                    if (!onSearch()) { stop("unsafe_navigation"); break }
+                }
+                completion = if (!stopFlag && done == end) "completed" else "stopped"
+                if (!Access.can(ctx, Access.P_SAVE_REPORT) || !Verification.export(ctx, completion)) svc.note("Verification saved; Excel export unavailable")
+                else svc.note("Verification $completion; Excel saved in Downloads/SISHelper")
+            } catch (e: Exception) { completion = "failed"; svc.note("Verification failed: ${e.javaClass.simpleName}") }
+            finally { running = false; paused = false; pauseRequested = false; live = live?.copy(finished=true, paused=false, status=completion, stage="", updatedAt=System.currentTimeMillis()) }
+        }
+        thread.isDaemon = true; thread.start(); return null
+    }
+
+    private fun verifyStudent(s: org.json.JSONObject): org.json.JSONObject {
+        val r = org.json.JSONObject().put("found",false).put("opened",false).put("read",false)
+        fun fail(status: String, detail: String): org.json.JSONObject = r.put("status",status).put("error",detail)
+        val b = Verification.key(s.getString("b"))
+        // Only navigate known screens. Do not use generic dialog dismissal or entry workflow.
+        if (!onSearch()) {
+            if (sisScreen() != "home" && sisScreen() != "students") return fail("READ ERROR", "Open SIS Students search screen manually")
+            val err = openSisToSearch(); if (err != null || !onSearch()) return fail("READ ERROR", err ?: "Search unavailable")
+        }
+        val field = byId("et_form_b").firstOrNull() ?: return fail("READ ERROR", "Search field missing")
+        if (!setText(field, b)) return fail("READ ERROR", "Search input failed")
+        val search = byId("btn_search").firstOrNull() ?: return fail("READ ERROR", "Search button missing")
+        if (!click(search)) return fail("READ ERROR", "Search failed")
+        // Do not use the fuzzy-name fallback used by the marks-entry workflow.
+        val row = waitFor(12000) {
+            val rv = byId("rv_students").firstOrNull()
+            var match: AccessibilityNodeInfo? = null
+            if (rv != null) for (i in 0 until rv.childCount) {
+                val n = rv.getChild(i) ?: continue; val texts = ArrayList<String>(); collectNodeTexts(n,texts)
+                if (texts.any { Verification.key(it) == b && it.any { ch -> ch.isDigit() } }) { match = n; break }
+            }
+            match
+        } ?: return fail("STUDENT NOT FOUND", "No exact B-Form in search results")
+        if (!click(row)) return fail("READ ERROR", "Could not open profile")
+        if (waitFor(9000) { if (onUpdate()) true else null } == null) return fail("READ ERROR", "Profile did not open")
+        val shownB = Verification.key(byId("et_form_b").firstOrNull()?.t().orEmpty())
+        val name = byId("et_student_name").firstOrNull()?.t().orEmpty()
+        if (shownB != b || name.isBlank() || sim(name,s.optString("name")) < 0.8) {
+            closeVerification(); return fail("PROFILE MISMATCH", "Profile B-Form or name could not be verified")
+        }
+        r.put("found",true)
+        live = live?.copy(stage="opening_monthly_test")
+        val tab = byId("btn_monthly_test").firstOrNull()
+        if (tab == null || !click(tab) || waitFor(slowScreenMs) { if(onMonthly()) true else null } == null) {
+            closeVerification(); return fail("MONTHLY TEST NOT AVAILABLE", "Monthly Test screen unavailable")
+        }
+        r.put("opened",true)
+        // Existing SIS screen exposes year/month labels. Never change assessment selectors.
+        val ym = waitFor(slowScreenMs) {
+            val labels = all().filter { it.viewIdResourceName == "android:id/text1" }.map { it.t() }
+            if (labels.contains(wantYear()) && labels.contains(wantMonth())) true else null
+        }
+        if (ym == null) { closeVerification(); return fail("READ ERROR", "Current month/year not confirmed") }
+        live = live?.copy(stage="reading_subjects")
+        val ready = waitFor(slowScreenMs) { if (byId("monthly_subject_name").isNotEmpty()) true else null }
+        if (ready == null) { closeVerification(); return fail("NO RESULT FOUND", "No subject rows exposed") }
+        val subjects = org.json.JSONArray()
+        val seen = linkedMapOf<String, Pair<String,String>>()
+        val labelsForVerification = linkedMapOf<String,String>()
+        var partial = false
+        // Collect only the row-local name/marks/total IDs, without interacting with fields.
+        // If a scrollable list is present, traverse it; stop on no progress or a safety bound.
+        for (page in 0 until 100) {
+            if (stopFlag) break
+            val names = byId("monthly_subject_name").filter { it.isVisibleToUser }
+            if (names.isEmpty()) { partial = true; break }
+            for (n in names) {
+                val label = n.t(); if (label.isBlank()) { partial = true; continue }
+                var parent: AccessibilityNodeInfo? = n.parent
+                var mark: AccessibilityNodeInfo? = null; var total: AccessibilityNodeInfo? = null
+                for (depth in 0 until 5) {
+                    val p = parent ?: break
+                    val ns = ArrayList<AccessibilityNodeInfo>(); dfs(p,ns)
+                    if (ns.count { it.viewIdResourceName == vid("monthly_subject_name") } != 1) break
+                    mark = ns.firstOrNull { it.viewIdResourceName == vid("monthly_subject_marks") }
+                    total = ns.firstOrNull { it.viewIdResourceName == vid("monthly_subject_total") }
+                    if (mark != null && total != null) break
+                    parent = p.parent
+                }
+                val k = Verification.subjectKey(label)
+                labelsForVerification.putIfAbsent(k, label)
+                val value = Pair(mark?.t().orEmpty(), total?.t().orEmpty())
+                if (mark == null || total == null) partial = true
+                if (seen.containsKey(k) && seen[k] != value) partial = true
+                seen[k] = value
+                if (value.first.isBlank() || value.second.isBlank()) partial = true
+            }
+            val scroll = names.firstOrNull()?.let { n ->
+                var p: AccessibilityNodeInfo? = n
+                while (p != null && !p.isScrollable) p = p.parent
+                p
+            } ?: break
+            val before = names.map { it.t() }.joinToString("|")
+            if (!scroll.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)) break
+            val changed = waitFor(2500) {
+                val now = byId("monthly_subject_name").filter { it.isVisibleToUser }.joinToString("|") { it.t() }
+                if (now.isNotBlank() && now != before) true else null
+            }
+            if (changed == null) { partial = true; break }
+            if (page == 99) partial = true
+        }
+        for ((k,v) in seen) {
+            // Recover exact display label from collected rows (first spelling is retained below).
+            subjects.put(org.json.JSONObject().put("name", labelsForVerification[k] ?: k).put("obtained",v.first).put("total",v.second))
+        }
+        r.put("subjects",subjects).put("read",seen.isNotEmpty())
+        val safe = closeVerification()
+        if (!safe) return fail("READ ERROR", "Could not safely return to search")
+        return when { seen.isEmpty() -> fail("NO RESULT FOUND", "No readable subjects"); partial -> fail("PARTIAL DATA", "Missing or ambiguous subject data"); else -> r.put("status","VERIFIED").put("error","") }
+    }
+
+    private fun closeVerification(): Boolean {
+        repeat(4) {
+            if (onSearch()) return true
+            val dialog = byId("confirm_button").firstOrNull()
+            if (dialog != null) {
+                val msg = byId("content_text").firstOrNull()?.t().orEmpty()
+                if (!msg.contains("without updating", true) && !msg.contains("without saving", true) && !msg.contains("discard", true)) return false
+                if (!click(dialog)) return false
+            } else {
+                if (!onMonthly() && !onUpdate()) return false
+                svc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
+            }
+            Thread.sleep(700)
+        }
+        return onSearch()
+    }
+
     /**
      * Local (floating panel) entry point; behaviour is unchanged.
      * Returns null when the run started, otherwise the reason it did not start.
