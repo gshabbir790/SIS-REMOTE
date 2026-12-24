@@ -198,7 +198,7 @@ class Runner(private val svc: HelperService) {
      * success (or when a stop was requested), otherwise the reason it could not be reached.
      * A screen that is not recognised is given time to load before Back is ever pressed.
      */
-    private fun openSisToSearch(): String? {
+    private fun openSisToSearch(readOnly: Boolean = false): String? {
         val deadline = System.currentTimeMillis() + 90_000L
         var launches = 0
         var backs = 0
@@ -212,7 +212,7 @@ class Runner(private val svc: HelperService) {
                 waitFor(12000) { if (sisInForeground()) true else null }
                 continue
             }
-            if (dismissDialog()) continue
+            if (!readOnly && dismissDialog()) continue
             val screen = waitFor(6000) { val sc = sisScreen(); if (sc != "unknown") sc else null } ?: "unknown"
             if (stopFlag) return null
             when (screen) {
@@ -221,8 +221,9 @@ class Runner(private val svc: HelperService) {
                     studentsTile()?.let { click(it) }
                     waitFor(6000) { if (sisScreen() != "home") true else null }
                 }
-                "students" -> if (ensureSearch()) return null
+                "students" -> if (ensureSearch(readOnly)) return null
                 else -> {
+                    if (readOnly) return "Unrecognized SIS screen; open SIS home or Students and retry"
                     if (backs >= 6) return "Could not reach Students > Search Students. The SIS app may be on a screen that needs you (for example a login)."
                     backs++
                     svc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
@@ -331,11 +332,11 @@ class Runner(private val svc: HelperService) {
         return false
     }
 
-    private fun ensureSearch(): Boolean {
+    private fun ensureSearch(readOnly: Boolean = false): Boolean {
         for (attempt in 0 until 8) {
             if (stopFlag) return false
             if (onSearch()) return true
-            if (dismissDialog()) continue
+            if (!readOnly && dismissDialog()) continue
             val tab = all().firstOrNull {
                 it.className?.toString()?.endsWith("RadioButton") == true && it.t() == "Search Students"
             }
@@ -348,6 +349,7 @@ class Runner(private val svc: HelperService) {
                     if (waitFor(2000) { if (onSearch()) true else null } != null) return true
                 }
             } else {
+                if (readOnly) return false
                 svc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
                 Thread.sleep(900)
             }
@@ -844,6 +846,13 @@ class Runner(private val svc: HelperService) {
         val thread = Thread {
             var completion = "stopped"
             try {
+                live = live?.copy(stage="opening_sis", updatedAt=System.currentTimeMillis())
+                val navError = openSisToSearch(readOnly = true)
+                if (navError != null || stopFlag || !onSearch()) {
+                    completion = "failed"
+                    svc.note("Verification navigation: ${navError ?: "Search unavailable or stopped"}")
+                    return@Thread
+                }
                 val saved = Verification.records(ctx)
                 var done = 0; var ok = 0; var failed = 0
                 for (i in 0 until end) {
@@ -885,8 +894,7 @@ class Runner(private val svc: HelperService) {
         val b = Verification.key(s.getString("b"))
         // Only navigate known screens. Do not use generic dialog dismissal or entry workflow.
         if (!onSearch()) {
-            if (sisScreen() != "home" && sisScreen() != "students") return fail("READ ERROR", "Open SIS Students search screen manually")
-            val err = openSisToSearch(); if (err != null || !onSearch()) return fail("READ ERROR", err ?: "Search unavailable")
+            val err = openSisToSearch(readOnly = true); if (err != null || !onSearch()) return fail("READ ERROR", err ?: "Search unavailable")
         }
         val field = byId("et_form_b").firstOrNull() ?: return fail("READ ERROR", "Search field missing")
         if (!setText(field, b)) return fail("READ ERROR", "Search input failed")
