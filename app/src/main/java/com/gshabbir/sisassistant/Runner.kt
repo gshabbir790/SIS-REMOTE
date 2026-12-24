@@ -9,6 +9,7 @@ import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+import kotlin.math.roundToInt
 
 /**
  * Receives anonymised progress from a remotely started run. Callbacks arrive on the runner thread.
@@ -829,6 +830,116 @@ class Runner(private val svc: HelperService) {
             res.contains("Year/Month") || res.contains("Subject row") || res.contains("No subjects") -> "SCREEN_NAVIGATION"
         res.contains("Toast") -> "SIS_REJECTED"
         else -> "FAILED_OTHER"
+    }
+
+    /** Local-only SBA first-term suggestions. Reads SIS; never edits or submits marks. */
+    fun startSbaSuggestions(): String? {
+        if (running) return "Already running"
+        Access.denyReason(ctx, false)?.let { return it }
+        if (!Access.can(ctx, Access.P_SAVE_REPORT)) return "Report export is not allowed"
+        val students = Store.load(ctx, "sba1")
+        if (students.isEmpty()) return "Import the SBA student CSV first"
+        fun middle(section: String): Boolean = Regex("^(?:class\\s*)?([678])(?:\\s*[-/ ]\\s*[A-Za-z]+)?$", RegexOption.IGNORE_CASE).matches(section.trim())
+        if (students.any { !middle(it.section) }) return "SBA CSV must contain only Class 6, 7 or 8 sections"
+        if (students.any { it.formB.length != 13 } || students.map { it.formB }.distinct().size != students.size) return "Invalid or duplicate B-Form in SBA CSV"
+        stopFlag = false; stopReason = ""; pauseRequested = false; paused = false; running = true
+        val now = System.currentTimeMillis()
+        live = LiveState(true, "SBA 1st Term suggestions (read only)", students.size, 0, 0, 0, 0, 0, 0, "", "", "starting", false, now, now, false, "running")
+        val thread = Thread {
+            val rows = mutableListOf<List<String>>(listOf("Class / Section", "Roll", "Student", "Subject", "Existing marks", "Maximum", "Suggested marks", "Status"))
+            var done = 0; var ok = 0; var failed = 0; var skipped = 0
+            var completion = "failed"
+            try {
+                val err = openSisToSearch(readOnly = true)
+                if (err != null || !onSearch()) error(err ?: "Search unavailable")
+                for ((i, s) in students.withIndex()) {
+                    if (stopFlag) break
+                    Access.denyReason(ctx, false)?.let { stop(it) }
+                    if (svc.isScreenLockedOrOff()) stop("screen_locked")
+                    while (pauseRequested && !stopFlag) { paused = true; live = live?.copy(paused = true); Thread.sleep(200) }
+                    paused = false
+                    if (stopFlag) break
+                    val name = s.nameSis.ifBlank { s.nameForm }
+                    live = live?.copy(row=i+1, name=name, roll=s.roll, stage="searching", paused=false, updatedAt=System.currentTimeMillis())
+                    svc.note("SBA suggestions ${i+1}/${students.size}: $name")
+                    var success = false
+                    try {
+                        check(ensureSearch(readOnly = true)) { "Search unavailable" }
+                        val field = byId("et_form_b").firstOrNull() ?: error("Search field missing")
+                        check(setText(field, s.formB)) { "Search input failed" }
+                        val button = byId("btn_search").firstOrNull() ?: error("Search button missing")
+                        check(click(button)) { "Search failed" }
+                        val row = waitFor(slowScreenMs) { findRow(name, s.section, s.formB) } ?: error("Student not found")
+                        check(click(row)) { "Profile open failed" }
+                        check(waitFor(slowScreenMs) { if (byId("btn_result").isNotEmpty() && !onSearch()) true else null } == true) { "Profile unavailable" }
+                        val shownB = byId("et_form_b").firstOrNull()?.t().orEmpty().filter { it.isDigit() }
+                        val shownName = byId("et_student_name").firstOrNull()?.t().orEmpty()
+                        check(shownB == s.formB && shownName.isNotBlank() && sim(shownName, name) >= 0.8) { "Profile identity mismatch" }
+                        val tab = byId("btn_result").firstOrNull() ?: error("Result tab missing")
+                        check(click(tab)) { "Result tab unavailable" }
+                        check(waitFor(slowScreenMs) { if (byId("etTermOneObtain").any { it.isVisibleToUser } && byId("tvTermOneTotal").any { it.isVisibleToUser }) true else null } == true) { "First term unavailable" }
+                        live = live?.copy(stage="reading_subjects", updatedAt=System.currentTimeMillis())
+                        val values = linkedMapOf<String, Pair<String, Int>>()
+                        var complete = false
+                        // Start at the top so that the average does not omit earlier subjects.
+                        val rv = byId("rvResults").firstOrNull() ?: error("Result list missing")
+                        var top = false
+                        for (p in 0 until 100) {
+                            if (stopFlag) break
+                            if (!rv.performAction(AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)) { top = true; break }
+                            Thread.sleep(350)
+                        }
+                        check(top) { "Could not confirm top of subject list" }
+                        for (p in 0 until 100) {
+                            if (stopFlag) break
+                            val visible = readSbaRows("etTermOneObtain", "tvTermOneTotal").filter { it.field.isVisibleToUser }
+                            check(visible.isNotEmpty()) { "No subject rows" }
+                            for (r in visible) {
+                                check(r.name.isNotBlank() && r.total > 0) { "Unknown subject or maximum" }
+                                val v = Pair(r.field.t(), r.total)
+                                check(!values.containsKey(r.name) || values[r.name] == v) { "Ambiguous subject rows" }
+                                values[r.name] = v
+                            }
+                            val scroll = byId("rvResults").firstOrNull() ?: error("Result list lost")
+                            if (!scroll.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)) { complete = true; break }
+                            Thread.sleep(450)
+                        }
+                        check(complete && !stopFlag) { "Incomplete subject list" }
+                        val numeric = values.values.mapNotNull { (v, max) ->
+                            val n = v.toDoubleOrNull()
+                            if (n != null && n >= 0 && n <= max) Pair(n, max) else null
+                        }
+                        // Absent or invalid values make the average ambiguous: do not suggest marks.
+                        val invalid = values.values.any { (v, max) -> v.isNotBlank() && (v.toDoubleOrNull()?.let { it >= 0 && it <= max } != true) }
+                        val maxSum = numeric.sumOf { it.second.toDouble() }
+                        val ratio = if (maxSum > 0 && !invalid) numeric.sumOf { it.first } / maxSum else null
+                        for ((subject, v) in values) {
+                            val (existing, max) = v
+                            val suggested = if (existing.isBlank() && ratio != null) (ratio * max).roundToInt().coerceIn(0, max).toString() else ""
+                            val status = when { existing.isNotBlank() -> "EXISTING - unchanged"; ratio == null -> "REVIEW - no valid average"; else -> "SUGGESTION ONLY" }
+                            rows.add(listOf(s.section, s.roll, name, subject, existing, max.toString(), suggested, status))
+                        }
+                        success = true
+                    } catch (e: Exception) {
+                        rows.add(listOf(s.section, s.roll, name, "", "", "", "", "READ ERROR: ${e.message}"))
+                    }
+                    if (!onSearch() && !closeDryRunAndReturnToSearch()) { stop("unsafe_navigation"); break }
+                    done++; if (success) ok++ else failed++
+                    live = live?.copy(processed=done, ok=ok, failed=failed, skipped=skipped, updatedAt=System.currentTimeMillis())
+                }
+                completion = if (stopFlag) "stopped" else "completed"
+            } catch (e: Exception) { svc.note("SBA suggestions: ${e.message}") }
+            finally {
+                try {
+                    val summary = listOf(listOf("Metric", "Value"), listOf("Scope", "SBA First Term / Classes 6-8"), listOf("Mode", "READ ONLY - suggestions, not actual marks"), listOf("Status", completion), listOf("Total students", students.size.toString()), listOf("Processed", done.toString()), listOf("Read successfully", ok.toString()), listOf("Errors", failed.toString()))
+                    val saved = SbaSuggestions.export(ctx, rows, summary)
+                    svc.note("SBA suggestions $completion: $done/${students.size}. " + if (saved) "Excel saved in Downloads/SISHelper" else "Excel export failed")
+                } catch (_: Exception) { svc.note("SBA suggestions: Excel export failed") }
+                running = false; paused = false; pauseRequested = false
+                live = live?.copy(finished=true, paused=false, status=completion, stage="", updatedAt=System.currentTimeMillis())
+            }
+        }
+        thread.isDaemon = true; thread.start(); return null
     }
 
     /** Separate read-only workflow. No call to process(), fillMonthly(), or fillSba(). */

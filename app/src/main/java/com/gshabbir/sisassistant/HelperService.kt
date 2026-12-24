@@ -332,6 +332,14 @@ class HelperService : AccessibilityService() {
         ow.visibility = View.GONE
         addWeightedChip(row2, ow, 1.1f)
         actions.addView(row1)
+        val suggest = chip("SBA 1st: Suggest marks (read only)", 0xFF0F8B8D.toInt()) {
+            if (tab != 2 || term != 1) note("Select SBA > 1st Term first")
+            else {
+                val error = runner?.startSbaSuggestions()
+                if (error != null) note(error)
+            }
+        }
+        actions.addView(suggest)
         actions.addView(row2)
         actions.visibility = View.GONE
         actionBox = actions

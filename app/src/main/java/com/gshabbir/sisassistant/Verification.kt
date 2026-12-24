@@ -114,7 +114,7 @@ object Verification {
 }
 
 /** Minimal OOXML writer: inline strings preserve identifiers and never evaluate formulas. */
-private object Xlsx {
+internal object Xlsx {
     private fun esc(s: String) = s.filter { it == '\t' || it == '\n' || it == '\r' || it.code >= 32 }.replace("&","&amp;").replace("<","&lt;").replace(">","&gt;").replace("\"","&quot;")
     private fun col(n: Int): String { var x=n+1; var s=""; while(x>0){ x--; s=('A'+(x%26))+s; x/=26 }; return s }
     fun write(out: java.io.OutputStream, sheets: List<Pair<String,List<List<String>>>>) {
