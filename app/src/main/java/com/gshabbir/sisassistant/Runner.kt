@@ -840,11 +840,12 @@ class Runner(private val svc: HelperService) {
         val students = Store.load(ctx, "sba1")
         if (students.isEmpty()) return "Import the SBA student CSV first"
         fun middle(section: String): Boolean = Regex("^(?:class\\s*)?([678])(?:\\s*[-/ ]\\s*[A-Za-z]+)?$", RegexOption.IGNORE_CASE).matches(section.trim())
-        if (students.any { !middle(it.section) }) return "SBA CSV must contain only Class 6, 7 or 8 sections"
+        if (students.any { it.section.isNotBlank() && !middle(it.section) }) return "SBA CSV must contain only Class 6, 7 or 8 sections"
         // Skip missing/invalid IDs and ALL occurrences of duplicate IDs. Never guess identity.
         val idCounts = students.filter { it.formB.matches(Regex("[0-9]{13}")) }
             .groupingBy { it.formB }.eachCount()
         fun skipReason(s: Student): String? = when {
+            s.section.isBlank() -> "SKIPPED - missing class/section"
             s.formB.isBlank() -> "SKIPPED - missing B-Form"
             !s.formB.matches(Regex("[0-9]{13}")) -> "SKIPPED - invalid B-Form"
             (idCounts[s.formB] ?: 0) > 1 -> "SKIPPED - duplicate B-Form"
@@ -947,7 +948,7 @@ class Runner(private val svc: HelperService) {
             } catch (e: Exception) { completion = if (stopFlag) "stopped" else "failed"; svc.note("SBA read: ${e.message}") }
             finally {
                 try {
-                    val summary = listOf(listOf("Metric", "Value"), listOf("Scope", "SBA First Term / Classes 6-8"), listOf("Mode", if (readOnlyMarks) "READ ONLY - saved marks and blanks" else "READ ONLY - suggestions, not actual marks"), listOf("Status", completion), listOf("Total students", students.size.toString()), listOf("Processed", done.toString()), listOf("Read successfully", ok.toString()), listOf("Skipped invalid/missing/duplicate B-Form", skipped.toString()), listOf("Errors", failed.toString()))
+                    val summary = listOf(listOf("Metric", "Value"), listOf("Scope", "SBA First Term / Classes 6-8"), listOf("Mode", if (readOnlyMarks) "READ ONLY - saved marks and blanks" else "READ ONLY - suggestions, not actual marks"), listOf("Status", completion), listOf("Total students", students.size.toString()), listOf("Processed", done.toString()), listOf("Read successfully", ok.toString()), listOf("Skipped missing section or invalid/missing/duplicate B-Form", skipped.toString()), listOf("Errors", failed.toString()))
                     val saved = SbaSuggestions.export(ctx, rows, summary, readOnlyMarks)
                     svc.note("SBA suggestions $completion: $done/${students.size}. " + if (saved) "Excel saved in Downloads/SISHelper" else "Excel export failed")
                 } catch (_: Exception) { svc.note("SBA suggestions: Excel export failed") }
