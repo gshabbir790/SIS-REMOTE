@@ -474,13 +474,17 @@ class Runner(private val svc: HelperService) {
         // Monthly Test and SBA do not necessarily expose the same profile
         // controls. Monthly Test confirms its profile with btn_monthly_test;
         // SBA must confirm the profile through its Result tab control.
-        val profileReady = waitFor(9000) {
-            val ready = if (curTab == 2) {
-                byId("btn_result").isNotEmpty()
-            } else {
-                onUpdate()
-            }
+        var profileReady = waitFor(slowScreenMs) {
+            val ready = if (curTab == 2) byId("btn_result").isNotEmpty() else onUpdate()
             if (ready) true else null
+        }
+        // Some profiles open scrolled, leaving the Result button off screen.
+        if (profileReady == null && curTab == 2) {
+            for (i in 0 until 6) {
+                if (!scrollPage(i >= 3)) continue
+                Thread.sleep(600)
+                if (byId("btn_result").isNotEmpty()) { profileReady = true; break }
+            }
         }
         if (profileReady == null) {
             return if (curTab == 2) "FAIL: Student profile/Result tab did not open"
@@ -633,6 +637,19 @@ class Runner(private val svc: HelperService) {
             if ((c.endsWith("RecyclerView") || (c.endsWith("ScrollView") && !c.contains("Horizontal"))) &&
                 n.performAction(action)) return true
             n = n.parent
+        }
+        return false
+    }
+
+    /** Scrolls the first scrollable container on the current screen. */
+    private fun scrollPage(forward: Boolean): Boolean {
+        val action = if (forward) AccessibilityNodeInfo.ACTION_SCROLL_FORWARD else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+        val queue = ArrayDeque<AccessibilityNodeInfo>()
+        svc.rootInActiveWindow?.let { queue.add(it) }
+        while (queue.isNotEmpty()) {
+            val n = queue.removeFirst()
+            if (n.isScrollable && n.className?.toString()?.contains("Horizontal") != true && n.performAction(action)) return true
+            for (i in 0 until n.childCount) n.getChild(i)?.let { queue.add(it) }
         }
         return false
     }
