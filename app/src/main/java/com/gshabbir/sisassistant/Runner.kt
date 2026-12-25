@@ -931,8 +931,8 @@ class Runner(private val svc: HelperService) {
                         val ratio = if (maxSum > 0 && !invalid) numeric.sumOf { it.first } / maxSum else null
                         for ((subject, v) in values) {
                             val (existing, max) = v
-                            val suggested = if (!readOnlyMarks && existing.isBlank() && ratio != null) (ratio * max).roundToInt().coerceIn(0, max).toString() else ""
-                            val status = when { existing.isNotBlank() -> "EXISTING - unchanged"; readOnlyMarks -> "BLANK"; ratio == null -> "REVIEW - no valid average"; else -> "SUGGESTION ONLY" }
+                            val suggested = if (!readOnlyMarks && existing.isBlank() && ratio != null && (subject.contains("geography", ignoreCase=true) || subject.contains("history", ignoreCase=true))) (ratio * max).roundToInt().coerceIn(0, max).toString() else ""
+                            val status = when { existing.isNotBlank() -> "EXISTING - unchanged"; readOnlyMarks -> "BLANK"; ratio == null -> "REVIEW - no valid average"; else -> if (subject.contains("geography", ignoreCase=true) || subject.contains("history", ignoreCase=true)) "SUGGESTION ONLY" else "BLANK - no suggestion" }
                             rows.add(listOf(s.section, s.roll, name, subject, existing, max.toString(), suggested, status))
                         }
                         success = true
@@ -944,7 +944,7 @@ class Runner(private val svc: HelperService) {
                     live = live?.copy(processed=done, ok=ok, failed=failed, skipped=skipped, updatedAt=System.currentTimeMillis())
                 }
                 completion = if (stopFlag) "stopped" else "completed"
-            } catch (e: Exception) { svc.note("SBA suggestions: ${e.message}") }
+            } catch (e: Exception) { completion = if (stopFlag) "stopped" else "failed"; svc.note("SBA read: ${e.message}") }
             finally {
                 try {
                     val summary = listOf(listOf("Metric", "Value"), listOf("Scope", "SBA First Term / Classes 6-8"), listOf("Mode", if (readOnlyMarks) "READ ONLY - saved marks and blanks" else "READ ONLY - suggestions, not actual marks"), listOf("Status", completion), listOf("Total students", students.size.toString()), listOf("Processed", done.toString()), listOf("Read successfully", ok.toString()), listOf("Skipped invalid/missing/duplicate B-Form", skipped.toString()), listOf("Errors", failed.toString()))
