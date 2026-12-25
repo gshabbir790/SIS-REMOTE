@@ -698,16 +698,16 @@ class Runner(private val svc: HelperService) {
                     if (v1.isNotBlank()) {
                         if (old1.isNotBlank() && !overwrite) written1.add("${a.name}=$old1 (preserved)")
                         else if (!old1.equals(v1, true)) {
-                            if (!a.field.isEnabled || !setText(a.field, v1)) return "FAIL: Term One ${a.name} input"
+                            if (!a.field.isEnabled || (!dry && !setText(a.field, v1))) return "FAIL: Term One ${a.name} input"
                             if (old1.isEmpty()) nNew++ else nUpd++
-                            written1.add("${a.name}=$v1")
+                            written1.add("${a.name}=$v1" + if (dry) " (planned)" else "")
                         } else written1.add("${a.name}=$old1 (same)")
                     } else written1.add("${a.name}=$old1 (untouched)")
                     if (old2.equals(target2, true)) written2.add("${a.name}=$old2 (existing)")
                     else {
-                        if (!b.field.isEnabled || !setText(b.field, target2)) return "FAIL: Term Two ${a.name} input"
+                        if (!b.field.isEnabled || (!dry && !setText(b.field, target2))) return "FAIL: Term Two ${a.name} input"
                         if (old2.isEmpty()) nNew++ else nUpd++
-                        written2.add("${a.name}=$target2")
+                        written2.add("${a.name}=$target2" + if (dry) " (planned)" else "")
                     }
                     logTerms()
                 }
@@ -719,7 +719,7 @@ class Runner(private val svc: HelperService) {
             }
             val required = s.marks.filterValues { it.isNotBlank() }.keys.map { Subjects.canon(it) }
             if (!seen.containsAll(required)) return "FAIL: Term One subject not found"
-            if (dry) return "DRY: dual-term fields checked; not submitted"
+            if (dry) return "DRY: dual-term checked read-only; no fields changed or submitted"
             if (nNew == 0 && nUpd == 0) return "SAME: dual-term values already present"
             if (stopFlag) return "STOP"
             val sub = byId("btnSubmit").firstOrNull() ?: return "FAIL: Submit button not found"
@@ -1382,9 +1382,9 @@ class Runner(private val svc: HelperService) {
                     stage("starting")
                     svc.note("Student ${index + 1} of $total\n${s.roll} $studentName\n${if (dry) "DRY RUN" else "Processing"}")
                     term1Details = ""; term2Details = ""
-                    if (!s.formB.matches(Regex("[0-9]{13}")) || s.marks.values.all { it.isBlank() }) {
+                    if (!s.formB.matches(Regex("[0-9]{13}")) || (!dualTerm && s.marks.values.all { it.isBlank() }) || (dualTerm && s.section.isBlank())) {
                         skippedCount++
-                        val why = if (!s.formB.matches(Regex("[0-9]{13}"))) "SKIP: Form-B missing or invalid" else "SKIP: no marks in CSV"
+                        val why = if (!s.formB.matches(Regex("[0-9]{13}"))) "SKIP: Form-B missing or invalid" else if (dualTerm && s.section.isBlank()) "SKIP: Student not found in search (missing section)" else "SKIP: no marks in CSV"
                         Store.log(ctx, "[$label] ${s.roll} $studentName [${s.section}] -> $why")
                         studentLines.append("${index + 1}. ${s.roll} $studentName: $why\n")
                         dualRow(s, "PARTIAL_SKIP", why)

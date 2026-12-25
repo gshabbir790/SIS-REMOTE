@@ -60,6 +60,8 @@ class HelperService : AccessibilityService() {
     private val termChips = arrayOfNulls<TextView>(3)
     private var actionBox: LinearLayout? = null
     private var overwriteChip: TextView? = null
+    private var dualBox: LinearLayout? = null
+    private var dualStatus: TextView? = null
 
     // Progress-only view used while the tablet is remotely managed
     private var tabsBox: LinearLayout? = null
@@ -332,6 +334,22 @@ class HelperService : AccessibilityService() {
         ow.visibility = View.GONE
         addWeightedChip(row2, ow, 1.1f)
         actions.addView(row1)
+        val dual = LinearLayout(this)
+        dual.orientation = LinearLayout.VERTICAL
+        val ds = TextView(this)
+        ds.setTextColor(0xFFFFFFFF.toInt())
+        ds.textSize = 12f
+        dualStatus = ds
+        dual.addView(ds)
+        val dr = LinearLayout(this)
+        dr.orientation = LinearLayout.HORIZONTAL
+        addWeightedChip(dr, chip("Dual: Validate", 0xFF0F8B8D.toInt()) { doDry() })
+        addWeightedChip(dr, chip("Dual: Run 5", 0xFF2D7DD2.toInt()) { doRun(5, false, "dual first 5") })
+        addWeightedChip(dr, chip("Dual: Run All", 0xFF2E9E5B.toInt()) { doRun(0, false, "dual all") })
+        dual.addView(dr)
+        dual.visibility = View.GONE
+        dualBox = dual
+        actions.addView(dual)
         val suggest = chip("SBA 1st: Suggest marks (read only)", 0xFF0F8B8D.toInt()) {
             if (tab != 2 || term != 1) note("Select SBA > 1st Term first")
             else {
@@ -452,7 +470,7 @@ class HelperService : AccessibilityService() {
         overwrite = false
         armedKey = ""
         Store.scope = scopeFor()
-        note("SBA - ${termName(t)}: only this term will be uploaded")
+        note(if (t == 1) "SBA Dual Term: First + Second Term" else "SBA - ${termName(t)}")
         refreshUi()
     }
 
@@ -467,6 +485,12 @@ class HelperService : AccessibilityService() {
             // Once selected, hide the other terms to keep the panel compact.
             chip?.visibility = if (term == 0 || term == i + 1) View.VISIBLE else View.GONE
             setChipColor(chip, if (term == i + 1) 0xFFB5651D.toInt() else off)
+        }
+        dualBox?.visibility = if (tab == 2 && term == 1) View.VISIBLE else View.GONE
+        if (tab == 2 && term == 1) {
+            val first = Store.load(this, "sba1").size
+            val second = Store.secondTerm(this).size
+            dualStatus?.text = "Dual Term | Term 1: $first | Term 2 unique IDs: $second"
         }
         actionBox?.visibility = if (tab != 0) View.VISIBLE else View.GONE
         overwriteChip?.visibility = if (tab == 2) View.VISIBLE else View.GONE
@@ -489,7 +513,8 @@ class HelperService : AccessibilityService() {
 
     private fun doDry() {
         if (!requireReady()) return
-        runner?.start(true, 0, false, tab, term, overwrite)
+        val error = runner?.start(true, 0, false, tab, term, overwrite)
+        if (error != null) note(error)
     }
 
     private fun doRun(limit: Int, onlyFailed: Boolean, label: String) {
@@ -506,7 +531,8 @@ class HelperService : AccessibilityService() {
             }
             armedKey = ""
         }
-        runner?.start(false, limit, onlyFailed, tab, term, overwrite)
+        val error = runner?.start(false, limit, onlyFailed, tab, term, overwrite)
+        if (error != null) note(error)
     }
 
     // ---------------- states ----------------
