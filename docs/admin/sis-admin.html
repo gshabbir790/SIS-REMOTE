@@ -90,6 +90,11 @@ dialog::backdrop{background:rgba(5,10,20,.6)}dialog input{width:100%;margin:4px 
  .rt td::before{content:attr(data-l);color:var(--mut);font-size:12px;text-align:left;flex:0 0 36%}
  button{min-height:44px}.stat b{font-size:22px}
 }
+main{grid-column:1/-1}
+main nav#nav{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));grid-auto-flow:row dense;gap:10px;position:static;height:auto;overflow:visible;padding:0;background:transparent;border:0}
+main nav#nav>button{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;width:auto;min-height:92px;white-space:normal;background:var(--surface);border:1px solid var(--line);border-radius:14px;color:var(--ink)}
+main nav#nav>button.on{background:var(--pri);color:var(--pri-ink)}
+main nav#nav>section{grid-column:1/-1;min-width:0}
 </style></head><body>
 
 <svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
@@ -641,7 +646,12 @@ $('saveConfig').onclick=guard(async()=>{const v=$('licenseRequired').checked,b=w
 /* ---- navigation ---- */
 const TABS=[['overview','Overview','grid'],['devices','Devices','tablet'],['devstat','Device status','wifi'],['control','Remote control','sliders'],['live','Live jobs','live'],['history','Job history','clock'],['results','Student results','done'],['activity','Activity log','live'],['audit','Audit logs','shield'],['schools','Schools & licensing','school']];
 $('nav').innerHTML=TABS.map(([k,l,i])=>`<button data-k="${k}">${icon(i)}<span>${l}</span></button>`).join('');
-function show(k){tab=k;TABS.forEach(([x])=>$('s-'+x).classList.toggle('hide',x!==k));$('nav').querySelectorAll('button').forEach(b=>b.classList.toggle('on',b.dataset.k===k));renderAll()}
-$('nav').onclick=e=>{const b=e.target.closest('button[data-k]');if(b)show(b.dataset.k)};
+/* accordion dashboard: one card open at a time, details open under its card */
+const nav=$('nav');document.querySelector('main').appendChild(nav);
+nav.querySelectorAll(':scope>button').forEach(btn=>{btn.setAttribute('aria-expanded','false');btn.after($('s-'+btn.dataset.k))});
+function show(k){tab=k;TABS.forEach(([x])=>$('s-'+x).classList.toggle('hide',x!==k));
+ nav.querySelectorAll(':scope>button').forEach(b=>{const on=b.dataset.k===k;b.classList.toggle('on',on);b.setAttribute('aria-expanded',String(on))});
+ renderAll();if(k)nav.querySelector(`:scope>button[data-k="${k}"]`).scrollIntoView({block:'nearest'})}
+nav.addEventListener('click',e=>{const b=e.target.closest('button[data-k]');if(b&&b.parentElement===nav)show(tab===b.dataset.k?'':b.dataset.k)});
 show('overview');
 </script></body></html>
