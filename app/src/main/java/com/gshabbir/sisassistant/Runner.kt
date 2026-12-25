@@ -833,7 +833,7 @@ class Runner(private val svc: HelperService) {
     }
 
     /** Local-only SBA first-term suggestions. Reads SIS; never edits or submits marks. */
-    fun startSbaSuggestions(): String? {
+    fun startSbaSuggestions(readOnlyMarks: Boolean = false): String? {
         if (running) return "Already running"
         Access.denyReason(ctx, false)?.let { return it }
         if (!Access.can(ctx, Access.P_SAVE_REPORT)) return "Report export is not allowed"
@@ -852,7 +852,7 @@ class Runner(private val svc: HelperService) {
         }
         stopFlag = false; stopReason = ""; pauseRequested = false; paused = false; running = true
         val now = System.currentTimeMillis()
-        live = LiveState(true, "SBA 1st Term suggestions (read only)", students.size, 0, 0, 0, 0, 0, 0, "", "", "starting", false, now, now, false, "running")
+        live = LiveState(true, if (readOnlyMarks) "SBA 1st Term saved marks (read only)" else "SBA 1st Term suggestions (read only)", students.size, 0, 0, 0, 0, 0, 0, "", "", "starting", false, now, now, false, "running")
         val thread = Thread {
             val rows = mutableListOf<List<String>>(listOf("Class / Section", "Roll", "Student", "Subject", "Existing marks", "Maximum", "Suggested marks", "Status"))
             var done = 0; var ok = 0; var failed = 0; var skipped = 0
@@ -931,8 +931,8 @@ class Runner(private val svc: HelperService) {
                         val ratio = if (maxSum > 0 && !invalid) numeric.sumOf { it.first } / maxSum else null
                         for ((subject, v) in values) {
                             val (existing, max) = v
-                            val suggested = if (existing.isBlank() && ratio != null) (ratio * max).roundToInt().coerceIn(0, max).toString() else ""
-                            val status = when { existing.isNotBlank() -> "EXISTING - unchanged"; ratio == null -> "REVIEW - no valid average"; else -> "SUGGESTION ONLY" }
+                            val suggested = if (!readOnlyMarks && existing.isBlank() && ratio != null) (ratio * max).roundToInt().coerceIn(0, max).toString() else ""
+                            val status = when { existing.isNotBlank() -> "EXISTING - unchanged"; readOnlyMarks -> "BLANK"; ratio == null -> "REVIEW - no valid average"; else -> "SUGGESTION ONLY" }
                             rows.add(listOf(s.section, s.roll, name, subject, existing, max.toString(), suggested, status))
                         }
                         success = true
@@ -947,8 +947,8 @@ class Runner(private val svc: HelperService) {
             } catch (e: Exception) { svc.note("SBA suggestions: ${e.message}") }
             finally {
                 try {
-                    val summary = listOf(listOf("Metric", "Value"), listOf("Scope", "SBA First Term / Classes 6-8"), listOf("Mode", "READ ONLY - suggestions, not actual marks"), listOf("Status", completion), listOf("Total students", students.size.toString()), listOf("Processed", done.toString()), listOf("Read successfully", ok.toString()), listOf("Skipped invalid/missing/duplicate B-Form", skipped.toString()), listOf("Errors", failed.toString()))
-                    val saved = SbaSuggestions.export(ctx, rows, summary)
+                    val summary = listOf(listOf("Metric", "Value"), listOf("Scope", "SBA First Term / Classes 6-8"), listOf("Mode", if (readOnlyMarks) "READ ONLY - saved marks and blanks" else "READ ONLY - suggestions, not actual marks"), listOf("Status", completion), listOf("Total students", students.size.toString()), listOf("Processed", done.toString()), listOf("Read successfully", ok.toString()), listOf("Skipped invalid/missing/duplicate B-Form", skipped.toString()), listOf("Errors", failed.toString()))
+                    val saved = SbaSuggestions.export(ctx, rows, summary, readOnlyMarks)
                     svc.note("SBA suggestions $completion: $done/${students.size}. " + if (saved) "Excel saved in Downloads/SISHelper" else "Excel export failed")
                 } catch (_: Exception) { svc.note("SBA suggestions: Excel export failed") }
                 running = false; paused = false; pauseRequested = false

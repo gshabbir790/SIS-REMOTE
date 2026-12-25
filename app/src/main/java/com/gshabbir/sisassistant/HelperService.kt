@@ -339,6 +339,14 @@ class HelperService : AccessibilityService() {
                 if (error != null) note(error)
             }
         }
+        val readMarks = chip("Read All Saved Marks - SBA 1st Term", 0xFF0F8B8D.toInt()) {
+            if (tab != 2 || term != 1) note("Select SBA > 1st Term first")
+            else {
+                val error = runner?.startSbaSuggestions(readOnlyMarks = true)
+                if (error != null) note(error)
+            }
+        }
+        actions.addView(readMarks)
         actions.addView(suggest)
         actions.addView(row2)
         actions.visibility = View.GONE
