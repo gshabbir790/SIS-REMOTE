@@ -274,7 +274,7 @@ class MainActivity : Activity() {
         col.orientation = LinearLayout.VERTICAL
         col.setPadding(d(16), d(6), d(16), d(20))
         when (tab) {
-            "live" -> liveContent(col)
+            "live" -> homeContent(col)
             "reports" -> reportsContent(col)
             "guide" -> guideContent(col)
             "settings" -> settingsContent(col)
@@ -339,7 +339,7 @@ class MainActivity : Activity() {
         bar.background = Ui.round(this, th.surface, 0, th.line)
         bar.elevation = d(8).toFloat()
         val items = listOf(
-            Triple("home", "Dashboard", "grid"), Triple("live", "Live Progress", "pulse"),
+            Triple("home", "Dashboard", "grid"), 
             Triple("reports", "Reports", "report"), Triple("guide", "Guidebook", "book"), Triple("settings", "Settings", "gear")
         )
         for ((k, label, icon) in items) {
@@ -362,6 +362,8 @@ class MainActivity : Activity() {
 
     // ---------------------------------------------------------------- Dashboard
     private fun homeContent(col: LinearLayout) {
+        // progress and run controls appear on the dashboard only when there is a job
+        if (HelperService.instance?.liveState() != null) liveContent(col)
         if (HelperService.instance == null) {
             val w = addCard(col)
             w.addView(Ui.text(this, "Accessibility service is OFF", 15f, th.warn, true))
@@ -388,7 +390,7 @@ class MainActivity : Activity() {
             bar.set(pct, if (lv.paused) th.warn else th.info, !lv.paused)
             c.addView(bar, Ui.lp(ViewGroup.LayoutParams.MATCH_PARENT, d(12), 10, 6, this))
             c.addView(Ui.text(this, "${lv.processed} / ${lv.total} students  \u00B7  $pct%" + (if (lv.paused) "  \u00B7  Paused" else ""), 13f, th.muted))
-            c.setOnClickListener { tab = "live"; render(true) }
+            c.setOnClickListener { tab = "home"; render(true) }
         }
 
         title(col, "PROCESSING OVERVIEW")
@@ -448,7 +450,7 @@ class MainActivity : Activity() {
             val svc = HelperService.instance
             if (svc != null) svc.reopenPanel() else toast("First enable SIS Assistant in Accessibility settings")
         })
-        proc.add(tile("pulse", "Live progress", "Watch the running job", th.pri) { tab = "live"; render(true) })
+        
         title(col, "PROCESSING")
         tiles(col, proc)
 
@@ -544,7 +546,7 @@ class MainActivity : Activity() {
             val svc = HelperService.instance
             if (svc == null) { toast("Enable Accessibility first"); return }
             val error = svc.startVerification(limit)
-            if (error != null) toast(error) else { tab = "live"; render(true) }
+            if (error != null) toast(error) else { tab = "home"; render(true) }
         }
         if (Access.can(this, Access.P_LOCAL_UPLOAD)) {
             verify.addView(Ui.button(this, "Import verification CSV", th, false) {
@@ -700,10 +702,10 @@ class MainActivity : Activity() {
         if (Access.can(this, Access.P_LOCAL_UPLOAD)) setup.add(tile("import", "Monthly Test CSV", "Import students and marks", th.pri) {
             if (Access.can(this, Access.P_LOCAL_UPLOAD)) pickCsv(false) else denied("Monthly Test CSV import")
         })
-        if (Access.can(this, Access.P_LOCAL_UPLOAD)) setup.add(tile("import", "SBA CSV", "Import students and marks", th.pri) {
+        if (Access.can(this, Access.P_LOCAL_UPLOAD)) setup.add(tile("import", "Import SBA 1st Term", "Import students and marks", th.pri) {
             if (Access.can(this, Access.P_LOCAL_UPLOAD)) pickCsv(true) else denied("SBA CSV import")
         })
-        if (Access.can(this, Access.P_LOCAL_UPLOAD)) setup.add(tile("import", "SBA Second Term CSV", "Separate dual-term reference", th.pri) {
+        if (Access.can(this, Access.P_LOCAL_UPLOAD)) setup.add(tile("import", "Import SBA 2nd Term", "Separate dual-term reference", th.pri) {
             if (HelperService.instance?.isRunnerBusy() == true) toast("Wait for the current job")
             else {
                 val i = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
@@ -711,9 +713,6 @@ class MainActivity : Activity() {
             }
         })
         setup.add(tile("person", "Accessibility", if (HelperService.instance != null) "Enabled" else "Tap to enable", th.pri) { openAccessibility() })
-        setup.add(tile("battery", "Battery", "Allow background work", th.pri) {
-            startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
-        })
         title(col, "SETUP")
         tiles(col, setup)
 

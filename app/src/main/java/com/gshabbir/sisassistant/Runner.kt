@@ -670,6 +670,7 @@ class Runner(private val svc: HelperService) {
             byId("etTermTwoObtain").any { it.isVisibleToUser }) true else null } == null)
             return "FAIL: Both term fields not visible"
         val seen = linkedSetOf<String>()
+        val missing1 = linkedSetOf<String>(); val missing2 = linkedSetOf<String>()
         val written1 = mutableListOf<String>(); val written2 = mutableListOf<String>()
         fun logTerms() { term1Details = written1.joinToString("; "); term2Details = written2.joinToString("; ") }
         try {
@@ -691,10 +692,9 @@ class Runner(private val svc: HelperService) {
                     val old1 = a.field.t(); val old2 = b.field.t()
                     if (v1.isNotEmpty() && !validMark(v1, a.total)) return "FAIL: invalid Term One ${a.name}"
                     // A valid existing SIS value is the secondary reference when CSV is blank.
-                    val target2 = v2.ifBlank { old2 }
-                    if (!validMark(target2, b.total)) return "SKIP: missing or invalid Term Two ${a.name}"
-                    if (old2.isNotBlank() && !old2.equals(target2, true) && !overwrite)
-                        return "SKIP: Term Two ${a.name} differs; not overwritten"
+                    val target2 = if (old2.isNotBlank() && !(overwrite && v2.isNotBlank())) old2 else v2
+                    if (old1.isBlank() && v1.isBlank()) { missing1.add(a.name); continue }
+                    if (!validMark(target2, b.total)) { missing2.add(a.name); continue }
                     if (v1.isNotBlank()) {
                         if (old1.isNotBlank() && !overwrite) written1.add("${a.name}=$old1 (preserved)")
                         else if (!old1.equals(v1, true)) {
@@ -719,8 +719,11 @@ class Runner(private val svc: HelperService) {
             }
             val required = s.marks.filterValues { it.isNotBlank() }.keys.map { Subjects.canon(it) }
             if (!seen.containsAll(required)) return "FAIL: Term One subject not found"
+            if (missing1.isNotEmpty() || missing2.isNotEmpty()) return "SKIP: " + listOfNotNull(
+                missing1.takeIf { it.isNotEmpty() }?.let { "MISSING_TERM1_MARKS: ${it.joinToString()}" },
+                missing2.takeIf { it.isNotEmpty() }?.let { "MISSING_TERM2_MARKS: ${it.joinToString()}" }).joinToString("; ")
+            if (nNew == 0 && nUpd == 0) return "SAME: ALREADY_SAVED"
             if (dry) return "DRY: dual-term checked read-only; no fields changed or submitted"
-            if (nNew == 0 && nUpd == 0) return "SAME: dual-term values already present"
             if (stopFlag) return "STOP"
             val sub = byId("btnSubmit").firstOrNull() ?: return "FAIL: Submit button not found"
             val t0 = System.currentTimeMillis()
@@ -822,7 +825,9 @@ class Runner(private val svc: HelperService) {
                     continue
                 }
                 if (cur.isNotEmpty() && !overwrite) {
-                    return "FAIL: ${rw.name} already has '$cur' in $termName (CSV has '$v'). Not overwritten - turn Overwrite ON to change it"
+                    same++
+                    detail.append("${rw.name}: $cur (preserved; CSV $v); ")
+                    continue
                 }
                 if (!rw.field.isEnabled) return "FAIL: ${rw.name} - $termName is not open yet (field disabled)"
                 svc.note("${s.roll} $expName\n${rw.name}: $v")
