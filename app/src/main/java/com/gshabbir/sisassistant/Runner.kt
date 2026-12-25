@@ -490,6 +490,8 @@ class Runner(private val svc: HelperService) {
 
         stage("verifying_identity")
         var result: String
+        waitFor(slowScreenMs) { if (byId("et_student_name").firstOrNull()?.t().orEmpty().isNotBlank() &&
+            byId("et_form_b").firstOrNull()?.t().orEmpty().count { it.isDigit() } == 13) true else null }
         val shownName = byId("et_student_name").firstOrNull()?.t() ?: ""
         val shownFb = (byId("et_form_b").firstOrNull()?.t() ?: "").filter { it.isDigit() }
         result = when {
@@ -622,6 +624,14 @@ class Runner(private val svc: HelperService) {
 
     private class SbaRow(val name: String, val field: AccessibilityNodeInfo, val total: Int)
 
+    private fun scrollResultsToTop() {
+        for (i in 0 until 30) {
+            val rv = byId("rvResults").firstOrNull() ?: return
+            if (!rv.performAction(AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)) break
+            Thread.sleep(300)
+        }
+    }
+
     private fun readSbaRows(etId: String, totId: String): List<SbaRow> {
         val root = roots().firstOrNull {
             it.findAccessibilityNodeInfosByViewId(vid("rvResults"))?.isNotEmpty() == true
@@ -669,6 +679,7 @@ class Runner(private val svc: HelperService) {
         if (waitFor(slowScreenMs) { if (byId("etTermOneObtain").any { it.isVisibleToUser } &&
             byId("etTermTwoObtain").any { it.isVisibleToUser }) true else null } == null)
             return "FAIL: Both term fields not visible"
+        scrollResultsToTop()
         val seen = linkedSetOf<String>()
         val missing1 = linkedSetOf<String>(); val missing2 = linkedSetOf<String>()
         val written1 = mutableListOf<String>(); val written2 = mutableListOf<String>()
@@ -693,8 +704,8 @@ class Runner(private val svc: HelperService) {
                     if (v1.isNotEmpty() && !validMark(v1, a.total)) return "FAIL: invalid Term One ${a.name}"
                     // A valid existing SIS value is the secondary reference when CSV is blank.
                     val target2 = if (old2.isNotBlank() && !(overwrite && v2.isNotBlank())) old2 else v2
-                    if (old1.isBlank() && v1.isBlank()) { missing1.add(a.name); continue }
-                    if (!validMark(target2, b.total)) { missing2.add(a.name); continue }
+                    if (old1.isBlank() && v1.isBlank()) missing1.add(a.name)
+                    if (!validMark(target2, b.total)) missing2.add(a.name)
                     if (v1.isNotBlank()) {
                         if (old1.isNotBlank() && !overwrite) written1.add("${a.name}=$old1 (preserved)")
                         else if (!old1.equals(v1, true)) {
@@ -703,7 +714,8 @@ class Runner(private val svc: HelperService) {
                             written1.add("${a.name}=$v1" + if (dry) " (planned)" else "")
                         } else written1.add("${a.name}=$old1 (same)")
                     } else written1.add("${a.name}=$old1 (untouched)")
-                    if (old2.equals(target2, true)) written2.add("${a.name}=$old2 (existing)")
+                    if (target2.isBlank() || !validMark(target2, b.total)) written2.add("${a.name}=MISSING")
+                    else if (old2.equals(target2, true)) written2.add("${a.name}=$old2 (existing)")
                     else {
                         if (!b.field.isEnabled || (!dry && !setText(b.field, target2))) return "FAIL: Term Two ${a.name} input"
                         if (old2.isEmpty()) nNew++ else nUpd++
@@ -718,8 +730,8 @@ class Runner(private val svc: HelperService) {
                 if (page == 99) return "FAIL: Subject scroll limit"
             }
             val required = s.marks.filterValues { it.isNotBlank() }.keys.map { Subjects.canon(it) }
-            if (!seen.containsAll(required)) return "FAIL: Term One subject not found"
-            if (missing1.isNotEmpty() || missing2.isNotEmpty()) return "SKIP: " + listOfNotNull(
+            if (!seen.containsAll(required)) return "FAIL: Term One subject not found (needed: ${required.joinToString()}; seen: ${seen.joinToString()})"
+            if (missing1.isNotEmpty() || missing2.isNotEmpty()) return "SKIP: " + (if (!dry && nNew + nUpd > 0) "ENTERED_NOT_SAVED; " else "") + listOfNotNull(
                 missing1.takeIf { it.isNotEmpty() }?.let { "MISSING_TERM1_MARKS: ${it.joinToString()}" },
                 missing2.takeIf { it.isNotEmpty() }?.let { "MISSING_TERM2_MARKS: ${it.joinToString()}" }).joinToString("; ")
             if (nNew == 0 && nUpd == 0) return "SAME: ALREADY_SAVED"
@@ -791,6 +803,7 @@ class Runner(private val svc: HelperService) {
         Thread.sleep(500)
 
         stage("marks")
+        scrollResultsToTop()
         val done = HashSet<String>()
         var changed = 0
         var same = 0
