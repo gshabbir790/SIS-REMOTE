@@ -703,6 +703,13 @@ class MainActivity : Activity() {
         if (Access.can(this, Access.P_LOCAL_UPLOAD)) setup.add(tile("import", "SBA CSV", "Import students and marks", th.pri) {
             if (Access.can(this, Access.P_LOCAL_UPLOAD)) pickCsv(true) else denied("SBA CSV import")
         })
+        if (Access.can(this, Access.P_LOCAL_UPLOAD)) setup.add(tile("import", "SBA Second Term CSV", "Separate dual-term reference", th.pri) {
+            if (HelperService.instance?.isRunnerBusy() == true) toast("Wait for the current job")
+            else {
+                val i = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
+                startActivityForResult(i, 43)
+            }
+        })
         setup.add(tile("person", "Accessibility", if (HelperService.instance != null) "Enabled" else "Tap to enable", th.pri) { openAccessibility() })
         setup.add(tile("battery", "Battery", "Allow background work", th.pri) {
             startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
@@ -785,6 +792,20 @@ class MainActivity : Activity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         val uri = data?.data
+        if (requestCode == 43 && resultCode == RESULT_OK && uri != null) {
+            if (!Access.can(this, Access.P_LOCAL_UPLOAD) || HelperService.instance?.isRunnerBusy() == true) { toast("Import not allowed or runner busy"); return }
+            try {
+                val csv = contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: error("Cannot read CSV")
+                AlertDialog.Builder(this).setTitle("Import Second Term reference?")
+                    .setMessage("Replaces only the separate Second Term reference. Keep the First Term SBA CSV imported separately.")
+                    .setPositiveButton("Import") { _, _ ->
+                        if (!Access.can(this, Access.P_LOCAL_UPLOAD) || HelperService.instance?.isRunnerBusy() == true) toast("Import not allowed or runner busy")
+                        else try { toast("Second Term: ${Store.importSbaSecond(this, csv)} rows"); render(true) }
+                        catch (e: Exception) { toast(e.message ?: "Import failed") }
+                    }.setNegativeButton("Cancel", null).show()
+            } catch (e: Exception) { toast(e.message ?: "Import failed") }
+            return
+        }
         if (requestCode == 42 && resultCode == RESULT_OK && uri != null) {
             if (!Access.can(this, Access.P_LOCAL_UPLOAD)) { denied("Verification CSV import"); return }
             if (HelperService.instance?.isRunnerBusy() == true) { toast("Wait for the current job"); return }

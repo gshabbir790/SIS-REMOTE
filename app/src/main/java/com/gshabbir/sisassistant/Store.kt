@@ -67,6 +67,32 @@ object Store {
         return rows.filter { r -> r.any { it.isNotBlank() } }
     }
 
+    // Separate reference: importing it must never replace the First Term roster.
+    fun importSbaSecond(c: Context, text: String): Int {
+        if (!Access.can(c, Access.P_IMPORT_SBA)) throw SecurityException("SBA import not allowed")
+        val rows = parseCsv(text)
+        require(rows.size > 1 && rows[0].take(8).map { it.trim() } ==
+            listOf("roll", "name_form", "father_form", "form_b", "section", "name_sis", "father_sis", "group")) { "Invalid SBA CSV header" }
+        File(c.filesDir, "sba_second.csv").writeText(text, Charsets.UTF_8)
+        return rows.size - 1
+    }
+
+    fun secondTerm(c: Context): Map<String, Student> {
+        val f = File(c.filesDir, "sba_second.csv")
+        if (!f.exists()) return emptyMap()
+        val rows = parseCsv(f.readText(Charsets.UTF_8))
+        if (rows.size < 2) return emptyMap()
+        val head = rows[0].map { it.trim() }
+        val students = rows.drop(1).map { r ->
+            fun g(i: Int) = r.getOrElse(i) { "" }.trim()
+            val marks = linkedMapOf<String, String>()
+            for (i in FIXED until head.size) if (head[i].isNotBlank()) marks[head[i]] = normMark(g(i))
+            Student(g(0), g(1), g(2), g(3), g(4), g(5), g(6), g(7), marks)
+        }.filter { Regex("[0-9]{13}").matches(it.formB) }
+        // Ambiguous identities are excluded, not silently resolved to the last row.
+        return students.groupBy { it.formB }.filterValues { it.size == 1 }.mapValues { it.value.single() }
+    }
+
     /** Students of the current tab (Monthly Test file or SBA file). */
     fun load(c: Context, sc: String = scope): List<Student> {
         val f = csvFile(c, sc)

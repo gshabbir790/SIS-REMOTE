@@ -66,6 +66,12 @@ object Report {
 
     private fun q(x: String) = "\"" + x.replace("\"", "\"\"") + "\""
 
+    /** Per-run dual-term report, including skipped and failed students. */
+    fun dualCsv(rows: List<List<String>>): String {
+        val header = listOf("roll", "name", "section", "form_b", "status", "result", "term1_details", "term2_details")
+        return (listOf(header) + rows).joinToString("\n", postfix = "\n") { row -> row.joinToString(",") { q(it) } }
+    }
+
     fun build(c: Context): String {
         val k = counts(c)
         val recs = Store.records(c)

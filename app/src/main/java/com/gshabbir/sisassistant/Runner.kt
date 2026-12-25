@@ -493,13 +493,14 @@ class Runner(private val svc: HelperService) {
         val shownName = byId("et_student_name").firstOrNull()?.t() ?: ""
         val shownFb = (byId("et_form_b").firstOrNull()?.t() ?: "").filter { it.isDigit() }
         result = when {
+            dualTerm && curTab == 2 && (shownFb.length != 13 || shownName.isBlank()) -> "FAIL: Profile identity not verified"
             expName.isNotBlank() && shownName.isNotBlank() && sim(shownName, expName) < 0.8 ->
                 "FAIL: Name mismatch ($shownName)"
             shownFb.isNotEmpty() && shownFb != s.formB.filter { it.isDigit() } ->
                 "FAIL: Form-B mismatch ($shownFb)"
-            else -> if (curTab == 2) fillSba(s, expName, curTerm, dry) else fillMonthly(s, expName, dry)
+            else -> if (curTab == 2 && dualTerm) fillSbaDual(s, expName, dry) else if (curTab == 2) fillSba(s, expName, curTerm, dry) else fillMonthly(s, expName, dry)
         }
-        if (dry && curTab == 2) {
+        if ((dry || (dualTerm && !result.startsWith("OK:"))) && curTab == 2) {
             stage("returning")
             val safelyClosed = closeDryRunAndReturnToSearch()
             if (!safelyClosed) return "$result | SAFETY STOP: could not confirm return to Search; remaining students halted"
@@ -644,6 +645,107 @@ class Runner(private val svc: HelperService) {
             }
         }
         return rows
+    }
+
+    // First Term mode uses the imported SBA roster for Term 1 and a separate
+    // reference for Term 2. Other modes retain the original single-term path.
+    private var secondReference: Map<String, Student> = emptyMap()
+    private var dualTerm = false
+    private var term1Details = ""
+    private var term2Details = ""
+
+    private fun validMark(v: String, total: Int): Boolean {
+        if (v.equals("A", true)) return true
+        val n = v.toDoubleOrNull() ?: return false
+        return n.isFinite() && n >= 0 && total > 0 && n <= total
+    }
+
+    private fun fillSbaDual(s: Student, expName: String, dry: Boolean): String {
+        val ref = secondReference[s.formB] ?: return "SKIP: Second Term reference missing or duplicate"
+        if (ref.roll != s.roll || !ref.nameSis.ifBlank { ref.nameForm }.equals(expName, true))
+            return "SKIP: Second Term identity mismatch"
+        val tab = byId("btn_result").firstOrNull() ?: return "FAIL: Result tab not found"
+        if (!click(tab)) return "FAIL: Result tab not found"
+        if (waitFor(slowScreenMs) { if (byId("etTermOneObtain").any { it.isVisibleToUser } &&
+            byId("etTermTwoObtain").any { it.isVisibleToUser }) true else null } == null)
+            return "FAIL: Both term fields not visible"
+        val seen = linkedSetOf<String>()
+        val written1 = mutableListOf<String>(); val written2 = mutableListOf<String>()
+        fun logTerms() { term1Details = written1.joinToString("; "); term2Details = written2.joinToString("; ") }
+        try {
+            for (page in 0 until 100) {
+                if (stopFlag) return "STOP"
+                val one = readSbaRows("etTermOneObtain", "tvTermOneTotal").filter { it.field.isVisibleToUser }
+                val two = readSbaRows("etTermTwoObtain", "tvTermTwoTotal").filter { it.field.isVisibleToUser }
+                if (one.isEmpty() || two.isEmpty()) return "FAIL: Subject rows unavailable"
+                val before = seen.size
+                for (a in one) {
+                    val k = Subjects.canon(a.name)
+                    if (!seen.add(k)) continue
+                    val b = two.singleOrNull { Subjects.canon(it.name) == k }
+                        ?: return "FAIL: Term Two row missing or ambiguous: ${a.name}"
+                    val key1 = Subjects.find(a.name, s.marks.keys)
+                    val key2 = Subjects.find(a.name, ref.marks.keys)
+                    val v1 = key1?.let { s.marks[it] }.orEmpty().trim()
+                    val v2 = key2?.let { ref.marks[it] }.orEmpty().trim()
+                    val old1 = a.field.t(); val old2 = b.field.t()
+                    if (v1.isNotEmpty() && !validMark(v1, a.total)) return "FAIL: invalid Term One ${a.name}"
+                    // A valid existing SIS value is the secondary reference when CSV is blank.
+                    val target2 = v2.ifBlank { old2 }
+                    if (!validMark(target2, b.total)) return "SKIP: missing or invalid Term Two ${a.name}"
+                    if (old2.isNotBlank() && !old2.equals(target2, true) && !overwrite)
+                        return "SKIP: Term Two ${a.name} differs; not overwritten"
+                    if (v1.isNotBlank()) {
+                        if (old1.isNotBlank() && !overwrite) written1.add("${a.name}=$old1 (preserved)")
+                        else if (!old1.equals(v1, true)) {
+                            if (!a.field.isEnabled || !setText(a.field, v1)) return "FAIL: Term One ${a.name} input"
+                            if (old1.isEmpty()) nNew++ else nUpd++
+                            written1.add("${a.name}=$v1")
+                        } else written1.add("${a.name}=$old1 (same)")
+                    } else written1.add("${a.name}=$old1 (untouched)")
+                    if (old2.equals(target2, true)) written2.add("${a.name}=$old2 (existing)")
+                    else {
+                        if (!b.field.isEnabled || !setText(b.field, target2)) return "FAIL: Term Two ${a.name} input"
+                        if (old2.isEmpty()) nNew++ else nUpd++
+                        written2.add("${a.name}=$target2")
+                    }
+                    logTerms()
+                }
+                val rv = byId("rvResults").firstOrNull() ?: return "FAIL: Results list missing"
+                if (!rv.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)) break
+                Thread.sleep(500)
+                if (seen.size == before) return "FAIL: Cannot confirm all subject rows"
+                if (page == 99) return "FAIL: Subject scroll limit"
+            }
+            val required = s.marks.filterValues { it.isNotBlank() }.keys.map { Subjects.canon(it) }
+            if (!seen.containsAll(required)) return "FAIL: Term One subject not found"
+            if (dry) return "DRY: dual-term fields checked; not submitted"
+            if (nNew == 0 && nUpd == 0) return "SAME: dual-term values already present"
+            if (stopFlag) return "STOP"
+            val sub = byId("btnSubmit").firstOrNull() ?: return "FAIL: Submit button not found"
+            val t0 = System.currentTimeMillis()
+            if (!click(sub)) return "FAIL: Submit click failed"
+            var confirmed = false
+            val res = waitFor(12000) {
+                val cb = byId("confirm_button").firstOrNull()
+                if (cb != null && !confirmed) {
+                    val msg = byId("content_text").firstOrNull()?.t().orEmpty()
+                    if ((msg.contains("submit", true) || msg.contains("save", true) || msg.contains("update", true)) &&
+                        !Regex("not |invalid|error|fail|cannot|please", RegexOption.IGNORE_CASE).containsMatchIn(msg)) {
+                        if (click(cb)) confirmed = true
+                    }
+                }
+                val tt = svc.lastToast
+                if (svc.lastToastAt >= t0 && tt.isNotBlank()) {
+                    when {
+                        Regex("invalid|error|fail|required|please|cannot", RegexOption.IGNORE_CASE).containsMatchIn(tt) -> "FAIL: Toast: $tt"
+                        Regex("success|saved|updated|submitted", RegexOption.IGNORE_CASE).containsMatchIn(tt) -> "OK: SAVED_DUAL: $tt"
+                        else -> null
+                    }
+                } else null
+            } ?: "CHECK: outcome unknown after Submit"
+            return res
+        } finally { logTerms() }
     }
 
     /**
@@ -840,12 +942,11 @@ class Runner(private val svc: HelperService) {
         val students = Store.load(ctx, "sba1")
         if (students.isEmpty()) return "Import the SBA student CSV first"
         fun middle(section: String): Boolean = Regex("^(?:class\\s*)?([678])(?:\\s*[-/ ]\\s*[A-Za-z]+)?$", RegexOption.IGNORE_CASE).matches(section.trim())
-        if (students.any { it.section.isNotBlank() && !middle(it.section) }) return "SBA CSV must contain only Class 6, 7 or 8 sections"
+        if (students.any { !middle(it.section) }) return "SBA CSV must contain only Class 6, 7 or 8 sections"
         // Skip missing/invalid IDs and ALL occurrences of duplicate IDs. Never guess identity.
         val idCounts = students.filter { it.formB.matches(Regex("[0-9]{13}")) }
             .groupingBy { it.formB }.eachCount()
         fun skipReason(s: Student): String? = when {
-            s.section.isBlank() -> "SKIPPED - missing class/section"
             s.formB.isBlank() -> "SKIPPED - missing B-Form"
             !s.formB.matches(Regex("[0-9]{13}")) -> "SKIPPED - invalid B-Form"
             (idCounts[s.formB] ?: 0) > 1 -> "SKIPPED - duplicate B-Form"
@@ -932,8 +1033,8 @@ class Runner(private val svc: HelperService) {
                         val ratio = if (maxSum > 0 && !invalid) numeric.sumOf { it.first } / maxSum else null
                         for ((subject, v) in values) {
                             val (existing, max) = v
-                            val suggested = if (!readOnlyMarks && existing.isBlank() && ratio != null && (subject.contains("geography", ignoreCase=true) || subject.contains("history", ignoreCase=true))) (ratio * max).roundToInt().coerceIn(0, max).toString() else ""
-                            val status = when { existing.isNotBlank() -> "EXISTING - unchanged"; readOnlyMarks -> "BLANK"; ratio == null -> "REVIEW - no valid average"; else -> if (subject.contains("geography", ignoreCase=true) || subject.contains("history", ignoreCase=true)) "SUGGESTION ONLY" else "BLANK - no suggestion" }
+                            val suggested = if (!readOnlyMarks && existing.isBlank() && ratio != null) (ratio * max).roundToInt().coerceIn(0, max).toString() else ""
+                            val status = when { existing.isNotBlank() -> "EXISTING - unchanged"; readOnlyMarks -> "BLANK"; ratio == null -> "REVIEW - no valid average"; else -> "SUGGESTION ONLY" }
                             rows.add(listOf(s.section, s.roll, name, subject, existing, max.toString(), suggested, status))
                         }
                         success = true
@@ -945,10 +1046,10 @@ class Runner(private val svc: HelperService) {
                     live = live?.copy(processed=done, ok=ok, failed=failed, skipped=skipped, updatedAt=System.currentTimeMillis())
                 }
                 completion = if (stopFlag) "stopped" else "completed"
-            } catch (e: Exception) { completion = if (stopFlag) "stopped" else "failed"; svc.note("SBA read: ${e.message}") }
+            } catch (e: Exception) { svc.note("SBA suggestions: ${e.message}") }
             finally {
                 try {
-                    val summary = listOf(listOf("Metric", "Value"), listOf("Scope", "SBA First Term / Classes 6-8"), listOf("Mode", if (readOnlyMarks) "READ ONLY - saved marks and blanks" else "READ ONLY - suggestions, not actual marks"), listOf("Status", completion), listOf("Total students", students.size.toString()), listOf("Processed", done.toString()), listOf("Read successfully", ok.toString()), listOf("Skipped missing section or invalid/missing/duplicate B-Form", skipped.toString()), listOf("Errors", failed.toString()))
+                    val summary = listOf(listOf("Metric", "Value"), listOf("Scope", "SBA First Term / Classes 6-8"), listOf("Mode", if (readOnlyMarks) "READ ONLY - saved marks and blanks" else "READ ONLY - suggestions, not actual marks"), listOf("Status", completion), listOf("Total students", students.size.toString()), listOf("Processed", done.toString()), listOf("Read successfully", ok.toString()), listOf("Skipped invalid/missing/duplicate B-Form", skipped.toString()), listOf("Errors", failed.toString()))
                     val saved = SbaSuggestions.export(ctx, rows, summary, readOnlyMarks)
                     svc.note("SBA suggestions $completion: $done/${students.size}. " + if (saved) "Excel saved in Downloads/SISHelper" else "Excel export failed")
                 } catch (_: Exception) { svc.note("SBA suggestions: Excel export failed") }
@@ -1174,7 +1275,12 @@ class Runner(private val svc: HelperService) {
         curRow = 0
         Store.scope = if (tab == 2) "sba$term" else ""
         val label = Store.scopeLabel()
+        dualTerm = tab == 2 && term == 1
+        secondReference = if (dualTerm) Store.secondTerm(ctx) else emptyMap()
+        if (dualTerm && secondReference.isEmpty()) return "Import the separate SBA Second Term CSV first"
         val everyone = Store.load(ctx)
+        if (dualTerm && everyone.filter { it.formB.matches(Regex("[0-9]{13}")) }.groupBy { it.formB }.any { it.value.size > 1 })
+            return "Duplicate Form-B in First Term roster; resolve duplicates before running"
         val list = if (onlyFailed) everyone.filter { (Store.status(ctx, it.formB) ?: "").startsWith("FAIL") } else everyone
         if (list.isEmpty()) {
             val why = if (onlyFailed) "No failed students" else "No students: import the CSV first"
@@ -1193,6 +1299,10 @@ class Runner(private val svc: HelperService) {
             var skippedCount = 0
             var completedCount = 0
             val studentLines = StringBuilder()
+            val dualRows = mutableListOf<List<String>>()
+            fun dualRow(s: Student, status: String, result: String) {
+                if (dualTerm) dualRows.add(listOf(s.roll, s.nameSis.ifBlank { s.nameForm }, s.section, s.formB, status, result, term1Details, term2Details))
+            }
             val total = list.size
 
             // anonymised counters for the remote dashboard
@@ -1271,20 +1381,23 @@ class Runner(private val svc: HelperService) {
                     live = live?.copy(row = index + 1, name = studentName, roll = s.roll, updatedAt = System.currentTimeMillis())
                     stage("starting")
                     svc.note("Student ${index + 1} of $total\n${s.roll} $studentName\n${if (dry) "DRY RUN" else "Processing"}")
-                    if (s.formB.isBlank() || s.marks.values.all { it.isBlank() }) {
+                    term1Details = ""; term2Details = ""
+                    if (!s.formB.matches(Regex("[0-9]{13}")) || s.marks.values.all { it.isBlank() }) {
                         skippedCount++
-                        val why = if (s.formB.isBlank()) "SKIP: Form-B missing" else "SKIP: no marks in CSV"
+                        val why = if (!s.formB.matches(Regex("[0-9]{13}"))) "SKIP: Form-B missing or invalid" else "SKIP: no marks in CSV"
                         Store.log(ctx, "[$label] ${s.roll} $studentName [${s.section}] -> $why")
                         studentLines.append("${index + 1}. ${s.roll} $studentName: $why\n")
+                        dualRow(s, "PARTIAL_SKIP", why)
                         completedCount++
-                        tally(index, if (s.formB.isBlank()) "SKIP_FORMB" else "SKIP_NO_MARKS")
+                        tally(index, if (!s.formB.matches(Regex("[0-9]{13}"))) "SKIP_FORMB" else "SKIP_NO_MARKS")
                         continue
                     }
-                    val sig = s.marks.values.joinToString("|").hashCode().toString()
+                    val sig = (s.marks.values.joinToString("|") + if (dualTerm) "|DUAL|" + secondReference[s.formB]?.marks.toString() else "").hashCode().toString()
                     if (!dry && Store.status(ctx, s.formB) == "OK:$sig") {
                         skippedCount++
                         Store.log(ctx, "[$label] ${s.roll} $studentName [${s.section}] -> SKIP: already completed")
                         studentLines.append("${index + 1}. ${s.roll} $studentName: SKIP: already completed\n")
+                        dualRow(s, "PARTIAL_SKIP", "Already completed in this run configuration")
                         completedCount++
                         tally(index, "SKIP_DONE")
                         continue
@@ -1311,6 +1424,7 @@ class Runner(private val svc: HelperService) {
                     studentLines.append("${index + 1}. ${s.roll} $studentName [${s.section}]: $res\n")
                     completedCount++
                     if (res == "STOP") break
+                    dualRow(s, when { res.startsWith("OK: SAVED_DUAL") -> "SAVED_DUAL"; res.startsWith("SKIP") || res.startsWith("SAME") || res.startsWith("DRY") -> "PARTIAL_SKIP"; else -> "FAIL" }, res)
                     tally(index, outcomeCode(res))
 
                     if (dry) {
@@ -1335,6 +1449,9 @@ class Runner(private val svc: HelperService) {
                         continue
                     }
 
+                    if (dualTerm && res.contains("SAFETY STOP")) {
+                        abort = "Safety stop: Search screen not confirmed"; abortKind = "safety_stop"; break
+                    }
                     if (!res.startsWith("SKIP")) {
                         val kind = if (res.startsWith("SAME") || res.startsWith("OK")) kindOf() else "FAIL"
                         Store.saveRecord(ctx, s.formB, kind, anyPrior, res, detail.toString())
@@ -1356,6 +1473,11 @@ class Runner(private val svc: HelperService) {
                             break
                         }
                     }
+                }
+                if (dualTerm) {
+                    val csv = Report.dualCsv(dualRows)
+                    if (!Exporter.saveText(ctx, csv, "SBA_Dual_${Exporter.stamp()}.csv"))
+                        Store.log(ctx, "Dual report export failed")
                 }
                 if (abort != null && completedCount == 0) {
                     svc.note(abort ?: "")
