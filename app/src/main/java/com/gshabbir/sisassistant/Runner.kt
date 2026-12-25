@@ -624,10 +624,22 @@ class Runner(private val svc: HelperService) {
 
     private class SbaRow(val name: String, val field: AccessibilityNodeInfo, val total: Int)
 
+    /** The subject list sits inside an outer ScrollView: scroll the list first, then the page. */
+    private fun scrollResults(forward: Boolean): Boolean {
+        val action = if (forward) AccessibilityNodeInfo.ACTION_SCROLL_FORWARD else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+        var n: AccessibilityNodeInfo? = byId("rvResults").firstOrNull()
+        while (n != null) {
+            val c = n.className?.toString().orEmpty()
+            if ((c.endsWith("RecyclerView") || (c.endsWith("ScrollView") && !c.contains("Horizontal"))) &&
+                n.performAction(action)) return true
+            n = n.parent
+        }
+        return false
+    }
+
     private fun scrollResultsToTop() {
         for (i in 0 until 30) {
-            val rv = byId("rvResults").firstOrNull() ?: return
-            if (!rv.performAction(AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)) break
+            if (!scrollResults(false)) break
             Thread.sleep(300)
         }
     }
@@ -684,6 +696,7 @@ class Runner(private val svc: HelperService) {
         val missing1 = linkedSetOf<String>(); val missing2 = linkedSetOf<String>()
         val written1 = mutableListOf<String>(); val written2 = mutableListOf<String>()
         fun logTerms() { term1Details = written1.joinToString("; "); term2Details = written2.joinToString("; ") }
+        var stall = 0
         try {
             for (page in 0 until 100) {
                 if (stopFlag) return "STOP"
@@ -723,10 +736,9 @@ class Runner(private val svc: HelperService) {
                     }
                     logTerms()
                 }
-                val rv = byId("rvResults").firstOrNull() ?: return "FAIL: Results list missing"
-                if (!rv.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)) break
-                Thread.sleep(500)
-                if (seen.size == before) return "FAIL: Cannot confirm all subject rows"
+                stall = if (seen.size == before) stall + 1 else 0
+                if (stall >= 3 || !scrollResults(true)) break
+                Thread.sleep(600)
                 if (page == 99) return "FAIL: Subject scroll limit"
             }
             val required = s.marks.filterValues { it.isNotBlank() }.keys.map { Subjects.canon(it) }
@@ -850,8 +862,7 @@ class Runner(private val svc: HelperService) {
                 detail.append("${rw.name}: ${if (cur.isEmpty()) "-" else cur}->$v; ")
             }
             if (!progress) break
-            val rv = byId("rvResults").firstOrNull() ?: break
-            if (scrolls >= 8 || !rv.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)) break
+            if (scrolls >= 8 || !scrollResults(true)) break
             scrolls++
             Thread.sleep(500)
         }
