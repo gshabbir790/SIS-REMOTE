@@ -841,7 +841,15 @@ class Runner(private val svc: HelperService) {
         if (students.isEmpty()) return "Import the SBA student CSV first"
         fun middle(section: String): Boolean = Regex("^(?:class\\s*)?([678])(?:\\s*[-/ ]\\s*[A-Za-z]+)?$", RegexOption.IGNORE_CASE).matches(section.trim())
         if (students.any { !middle(it.section) }) return "SBA CSV must contain only Class 6, 7 or 8 sections"
-        if (students.any { it.formB.length != 13 } || students.map { it.formB }.distinct().size != students.size) return "Invalid or duplicate B-Form in SBA CSV"
+        // Skip missing/invalid IDs and ALL occurrences of duplicate IDs. Never guess identity.
+        val idCounts = students.filter { it.formB.matches(Regex("[0-9]{13}")) }
+            .groupingBy { it.formB }.eachCount()
+        fun skipReason(s: Student): String? = when {
+            s.formB.isBlank() -> "SKIPPED - missing B-Form"
+            !s.formB.matches(Regex("[0-9]{13}")) -> "SKIPPED - invalid B-Form"
+            (idCounts[s.formB] ?: 0) > 1 -> "SKIPPED - duplicate B-Form"
+            else -> null
+        }
         stopFlag = false; stopReason = ""; pauseRequested = false; paused = false; running = true
         val now = System.currentTimeMillis()
         live = LiveState(true, "SBA 1st Term suggestions (read only)", students.size, 0, 0, 0, 0, 0, 0, "", "", "starting", false, now, now, false, "running")
@@ -860,6 +868,14 @@ class Runner(private val svc: HelperService) {
                     paused = false
                     if (stopFlag) break
                     val name = s.nameSis.ifBlank { s.nameForm }
+                    val reason = skipReason(s)
+                    if (reason != null) {
+                        rows.add(listOf(s.section, s.roll, name, "", "", "", "", reason))
+                        skipped++; done++
+                        svc.note("SBA $reason: ${s.section} / ${s.roll} / $name")
+                        live = live?.copy(row=i+1, name=name, roll=s.roll, stage="skipped", processed=done, ok=ok, failed=failed, skipped=skipped, updatedAt=System.currentTimeMillis())
+                        continue
+                    }
                     live = live?.copy(row=i+1, name=name, roll=s.roll, stage="searching", paused=false, updatedAt=System.currentTimeMillis())
                     svc.note("SBA suggestions ${i+1}/${students.size}: $name")
                     var success = false
@@ -931,7 +947,7 @@ class Runner(private val svc: HelperService) {
             } catch (e: Exception) { svc.note("SBA suggestions: ${e.message}") }
             finally {
                 try {
-                    val summary = listOf(listOf("Metric", "Value"), listOf("Scope", "SBA First Term / Classes 6-8"), listOf("Mode", "READ ONLY - suggestions, not actual marks"), listOf("Status", completion), listOf("Total students", students.size.toString()), listOf("Processed", done.toString()), listOf("Read successfully", ok.toString()), listOf("Errors", failed.toString()))
+                    val summary = listOf(listOf("Metric", "Value"), listOf("Scope", "SBA First Term / Classes 6-8"), listOf("Mode", "READ ONLY - suggestions, not actual marks"), listOf("Status", completion), listOf("Total students", students.size.toString()), listOf("Processed", done.toString()), listOf("Read successfully", ok.toString()), listOf("Skipped invalid/missing/duplicate B-Form", skipped.toString()), listOf("Errors", failed.toString()))
                     val saved = SbaSuggestions.export(ctx, rows, summary)
                     svc.note("SBA suggestions $completion: $done/${students.size}. " + if (saved) "Excel saved in Downloads/SISHelper" else "Excel export failed")
                 } catch (_: Exception) { svc.note("SBA suggestions: Excel export failed") }
