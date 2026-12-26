@@ -1133,32 +1133,11 @@ class Runner(private val svc: HelperService) {
                     svc.note("Verification navigation: ${navError ?: "Search unavailable or stopped"}")
                     return@Thread
                 }
-                val saved = Verification.records(ctx)
-                var done = 0; var ok = 0; var failed = 0
-                for (i in 0 until end) {
-                    if (stopFlag) break
-                    Access.denyReason(ctx, false)?.let { stop(it) }
-                    if (svc.isScreenLockedOrOff()) stop("screen_locked")
-                    while (pauseRequested && !stopFlag) { paused = true; live = live?.copy(paused = true); Thread.sleep(200) }
-                    paused = false
-                    if (stopFlag) break
-                    val s = master.getJSONObject(i); val b = Verification.key(s.getString("b"))
-                    val old = saved.optJSONObject(b)
-                    if (old != null && old.optString("status") == "VERIFIED") {
-                        done++; ok++; live = live?.copy(processed=done, ok=ok, skipped=(live?.skipped ?: 0)+1); continue
-                    }
-                    live = live?.copy(row=i+1, name=s.optString("name"), roll=s.optString("enrollment"), stage="searching")
-                    svc.note("Verification ${i+1}/$end: ${s.optString("name")}")
-                    val result = try { verifyStudent(s) } catch (e: Exception) {
-                        org.json.JSONObject().put("status", "READ ERROR").put("error", e.javaClass.simpleName)
-                    }
-                    // Never persist a partially read student on interruption; retry on next run.
-                    if (stopFlag) break
-                    Verification.save(ctx, b, result)
-                    done++; if (result.optString("status") == "VERIFIED") ok++ else failed++
-                    live = live?.copy(processed=done, ok=ok, failed=failed, updatedAt=System.currentTimeMillis())
-                    if (!onSearch()) { stop("unsafe_navigation"); break }
-                }
+                val done = verifyQueue(end, listOf("VERIFIED", "PARTIAL DATA", "NO RESULT FOUND"),
+                    info = { i -> master.getJSONObject(i).let { it.optString("name") to it.optString("enrollment") } },
+                    saved = { i -> Verification.records(ctx).optJSONObject(Verification.key(master.getJSONObject(i).getString("b"))) },
+                    verify = { i -> verifyStudent(master.getJSONObject(i)) },
+                    save = { i, r -> Verification.save(ctx, Verification.key(master.getJSONObject(i).getString("b")), r) })
                 completion = if (!stopFlag && done == end) "completed" else "stopped"
                 if (!Access.can(ctx, Access.P_SAVE_REPORT) || !Verification.export(ctx, completion)) svc.note("Verification saved; Excel export unavailable")
                 else svc.note("Verification $completion; Excel saved in Downloads/SISHelper")
@@ -1224,7 +1203,7 @@ class Runner(private val svc: HelperService) {
         }
         if (ym == null) { closeVerification(); return fail("READ ERROR", "Current month/year not confirmed") }
         live = live?.copy(stage="reading_subjects")
-        val ready = waitFor(slowScreenMs) { if (byId("monthly_subject_name").isNotEmpty()) true else null }
+        val ready = waitFor(slowScreenMs) { if (byId("monthly_subject_name").isNotEmpty()) true else { if (clearNetworkError()) Thread.sleep(2000); null } }
         if (ready == null) { closeVerification(); return fail("NO RESULT FOUND", "No subject rows exposed") }
         val subjects = org.json.JSONArray()
         val seen = linkedMapOf<String, Pair<String,String>>()
@@ -1296,24 +1275,11 @@ class Runner(private val svc: HelperService) {
             try {
                 val navError = openSisToSearch(readOnly = true)
                 if (navError != null || !onSearch()) { completion = "failed"; svc.note("SBA verification: ${navError ?: "Search unavailable"}"); return@Thread }
-                var done = 0; var ok = 0; var failed = 0
-                for (i in 0 until end) {
-                    if (svc.isScreenLockedOrOff()) stop("screen_locked")
-                    while (pauseRequested && !stopFlag) { paused = true; Thread.sleep(200) }
-                    paused = false
-                    if (stopFlag) break
-                    val s = list[i]
-                    if (SbaVerification.get(ctx, s)?.optString("status") == "READ") { done++; ok++; continue }
-                    live = live?.copy(row = i + 1, name = s.nameSis, roll = s.roll, stage = "verifying")
-                    val r = try { verifySba(s) } catch (e: Exception) {
-                        org.json.JSONObject().put("status", "READ ERROR").put("error", e.javaClass.simpleName)
-                    }
-                    if (stopFlag) break
-                    SbaVerification.save(ctx, s, r)
-                    done++; if (r.optString("status") == "READ") ok++ else failed++
-                    live = live?.copy(processed = done, ok = ok, failed = failed, updatedAt = System.currentTimeMillis())
-                    if (!onSearch() && !closeDryRunAndReturnToSearch()) { stop("unsafe_navigation"); break }
-                }
+                val done = verifyQueue(end, listOf("READ"),
+                    info = { i -> list[i].nameSis to list[i].roll },
+                    saved = { i -> SbaVerification.get(ctx, list[i]) },
+                    verify = { i -> verifySba(list[i]) },
+                    save = { i, r -> SbaVerification.save(ctx, list[i], r) })
                 completion = if (!stopFlag && done == end) "completed" else "stopped"
                 svc.note(if (SbaVerification.export(ctx)) "SBA verification $completion; Excel saved in Downloads/SISHelper" else "Excel export failed")
             } catch (e: Exception) { completion = "failed"; svc.note("SBA verification failed: ${e.javaClass.simpleName}") }
@@ -1378,6 +1344,81 @@ class Runner(private val svc: HelperService) {
         id.contains("father") && !id.contains("cnic") && !it.isShowingHintText && !it.text.isNullOrBlank() &&
             !it.text.toString().trim().startsWith("Father", true)
     }?.text?.toString()?.trim().orEmpty()
+
+    /** Presses OK on "Unable to connect" and Retry on a Monthly Test load error. */
+    private fun clearNetworkError(): Boolean {
+        val retry = byId("monthly_retry").firstOrNull { it.isVisibleToUser }
+        if (retry != null) return click(retry)
+        val message = byId("content_text").firstOrNull()?.t().orEmpty()
+        if (!message.contains("connect", true)) return false
+        return byId("confirm_button").firstOrNull()?.let { click(it) } == true
+    }
+
+    /**
+     * Resumes where the last run stopped: new students first, then the failed ones once more.
+     * Records are only forgotten by "Clear verification progress". Returns the number processed.
+     */
+    private fun verifyQueue(
+        end: Int, good: List<String>, info: (Int) -> Pair<String, String>,
+        saved: (Int) -> org.json.JSONObject?, verify: (Int) -> org.json.JSONObject,
+        save: (Int, org.json.JSONObject) -> Unit
+    ): Int {
+        val old = (0 until end).associateWith { saved(it)?.optString("status") }
+        val okSet = old.filterValues { it != null && it in good }.keys.toMutableSet()
+        val badSet = old.filterValues { it != null && it !in good }.keys.toMutableSet()
+        val fresh = old.filterValues { it == null }.keys.toList()
+        val queue = fresh + badSet.toList()
+        val failedFresh = mutableListOf<Int>()
+        var streak = 0
+        fun publish() {
+            live = live?.copy(processed = okSet.size + badSet.size, ok = okSet.size, failed = badSet.size,
+                updatedAt = System.currentTimeMillis())
+        }
+        fun one(i: Int): Boolean {
+            val (name, roll) = info(i)
+            live = live?.copy(row = i + 1, name = name, roll = roll, stage = "verifying")
+            svc.note("Verification ${i + 1}/$end: $name")
+            var result = org.json.JSONObject()
+            for (attempt in 1..3) {
+                result = try { verify(i) } catch (e: Exception) {
+                    org.json.JSONObject().put("status", "READ ERROR").put("error", e.javaClass.simpleName)
+                }
+                val status = result.optString("status")
+                if (stopFlag || status in good) break
+                val network = clearNetworkError()
+                if (!network && status != "READ ERROR") break
+                Thread.sleep(3000)
+                closeVerification()
+            }
+            if (stopFlag) return false
+            save(i, result)
+            if (result.optString("status") in good) { okSet.add(i); badSet.remove(i); streak = 0 }
+            else { badSet.add(i); okSet.remove(i); streak++ }
+            publish()
+            clearNetworkError()
+            if (!onSearch() && !closeVerification() && (openSisToSearch(readOnly = true) != null || !onSearch())) {
+                stop("unsafe_navigation"); return false
+            }
+            if (streak >= 8) { svc.note("8 failures in a row: check the internet, then resume"); stop("repeated_failures"); return false }
+            return true
+        }
+        fun ready(): Boolean {
+            Access.denyReason(ctx, false)?.let { stop(it) }
+            if (svc.isScreenLockedOrOff()) stop("screen_locked")
+            while (pauseRequested && !stopFlag) { paused = true; live = live?.copy(paused = true); Thread.sleep(200) }
+            paused = false
+            return !stopFlag
+        }
+        publish()
+        for (i in queue) {
+            if (!ready() || !one(i)) break
+            if (i in fresh && i in badSet) failedFresh.add(i)
+        }
+        // Students that failed for the first time in this run get one more try at the end.
+        streak = 0
+        for (i in failedFresh) if (!ready() || !one(i)) break
+        return okSet.size + badSet.size
+    }
 
     private fun closeVerification(): Boolean {
         repeat(4) {
