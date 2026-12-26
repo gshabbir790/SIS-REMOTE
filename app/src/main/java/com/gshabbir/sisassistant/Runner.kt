@@ -1353,7 +1353,7 @@ class Runner(private val svc: HelperService) {
             if (stall >= 3 || stopFlag || !scrollResults(true)) break
             Thread.sleep(600)
         }
-        if (one.length() == 0 || one.length() != two.length()) return fail("READ ERROR", "Subject list was not fully read")
+        if (one.length() + two.length() == 0 || (one.length() > 0 && two.length() > 0 && one.length() != two.length())) return fail("READ ERROR", "Subject list was not fully read")
         return org.json.JSONObject().put("status", "READ").put("1st", one).put("2nd", two)
     }
 

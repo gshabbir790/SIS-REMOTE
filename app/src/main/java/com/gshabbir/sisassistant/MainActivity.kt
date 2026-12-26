@@ -645,10 +645,10 @@ class MainActivity : Activity() {
             val error = svc.startSbaVerification(limit)
             if (error != null) toast(error) else { tab = "home"; render(true) }
         }
-        if (Access.can(this, Access.P_LOCAL_UPLOAD)) for (term in 1..2) {
-            sbaCard.addView(Ui.button(this, "Import verification CSV (" + (if (term == 1) "1st" else "2nd") + " Term)", th, false) {
+        if (Access.can(this, Access.P_LOCAL_UPLOAD)) {
+            sbaCard.addView(Ui.button(this, "Import verification CSV", th, false) {
                 if (HelperService.instance?.isRunnerBusy() == true) toast("Wait for the current job")
-                else startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply { addCategory(Intent.CATEGORY_OPENABLE); type = "*/*" }, 43 + term)
+                else startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply { addCategory(Intent.CATEGORY_OPENABLE); type = "*/*" }, 44)
             })
         }
         if (Access.can(this, Access.P_SAVE_REPORT)) {
@@ -899,11 +899,11 @@ class MainActivity : Activity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         val uri = data?.data
-        if ((requestCode == 44 || requestCode == 45) && resultCode == RESULT_OK && uri != null) {
+        if (requestCode == 44 && resultCode == RESULT_OK && uri != null) {
             if (!Access.can(this, Access.P_LOCAL_UPLOAD) || HelperService.instance?.isRunnerBusy() == true) { toast("Import not allowed or runner busy"); return }
             try {
                 val text = contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: error("Cannot read CSV")
-                toast("${SbaVerification.importFile(this, requestCode - 43, text)} students imported for verification")
+                toast("${SbaVerification.importFile(this, text)} students imported for verification")
                 render(true)
             } catch (e: Exception) { toast("Import error: " + e.message) }
             return
