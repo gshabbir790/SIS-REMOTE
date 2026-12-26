@@ -1391,7 +1391,7 @@ class Runner(private val svc: HelperService) {
                 val network = clearNetworkError()
                 if (!network && status != "READ ERROR") break
                 Thread.sleep(3000)
-                closeVerification()
+                backToSearch()
             }
             if (stopFlag) return false
             save(i, result)
@@ -1399,7 +1399,7 @@ class Runner(private val svc: HelperService) {
             else { badSet.add(i); okSet.remove(i); streak++ }
             publish()
             clearNetworkError()
-            if (!onSearch() && !closeVerification() && (openSisToSearch(readOnly = true) != null || !onSearch())) {
+            if (!backToSearch() && (openSisToSearch(readOnly = true) != null || !onSearch())) {
                 stop("unsafe_navigation"); return false
             }
             if (streak >= 8) { svc.note("8 failures in a row: check the internet, then resume"); stop("repeated_failures"); return false }
@@ -1422,6 +1422,13 @@ class Runner(private val svc: HelperService) {
         for (i in failedFresh) if (!ready() || !one(i)) break
         return okSet.size + badSet.size
     }
+
+    /**
+     * Leaves a profile or result screen without saving. The SBA result screen is not one that
+     * closeVerification recognises, so it uses the same Back-only exit as a Dry Run.
+     */
+    private fun backToSearch(): Boolean =
+        onSearch() || closeVerification() || closeDryRunAndReturnToSearch()
 
     private fun closeVerification(): Boolean {
         repeat(4) {
