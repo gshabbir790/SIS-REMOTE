@@ -129,6 +129,18 @@ class HelperService : AccessibilityService() {
 
     // ---------------- remote management hooks (called by RemoteAgent on the main thread) ----------------
     /** Local-only, read-only verification; shares the runner lock with entry jobs. */
+    /** Start from the app's Action tab; the app has already asked for confirmation. */
+    fun appRun(panelTab: Int, sbaTerm: Int, dry: Boolean, limit: Int, onlyFailed: Boolean, overwriteOn: Boolean): String? {
+        if (runner == null) return "Accessibility service not ready"
+        if (isRunnerBusy()) return "Stop the current run first"
+        selectTab(panelTab)
+        if (panelTab == 2) selectTerm(sbaTerm)
+        overwrite = overwriteOn
+        refreshUi()
+        if (!requireReady()) return noteText.ifBlank { "Not ready" }
+        return runner?.start(dry, limit, onlyFailed, tab, term, overwrite)
+    }
+
     fun startSbaVerification(limit: Int): String? =
         runner?.let { it.startSbaVerification(limit) } ?: if (runner == null) "Accessibility service not ready" else null
 

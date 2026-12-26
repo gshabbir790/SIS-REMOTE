@@ -294,6 +294,7 @@ class MainActivity : Activity() {
             "reports" -> reportsContent(col)
             "guide" -> guideContent(col)
             "verify" -> verifyContent(col)
+            "actions" -> actionsContent(col)
             "settings" -> settingsContent(col)
             else -> homeContent(col)
         }
@@ -357,7 +358,7 @@ class MainActivity : Activity() {
         bar.elevation = d(8).toFloat()
         val items = listOf(
             Triple("home", "Dashboard", "grid"), 
-            Triple("verify", "Verification", "check"), Triple("reports", "Reports", "report"), Triple("settings", "Settings", "gear")
+            Triple("actions", "Action", "play"), Triple("verify", "Verification", "check"), Triple("reports", "Reports", "report"), Triple("settings", "Settings", "gear")
         )
         for ((k, label, icon) in items) {
             val sel = tab == k
@@ -544,6 +545,49 @@ class MainActivity : Activity() {
         }
     }
 
+    // ---------------------------------------------------------------- Action
+    private var actionTerm = 1
+    private var actionOverwrite = false
+
+    private fun actionsContent(col: LinearLayout) {
+        title(col, "ACTION")
+        if (!Access.can(this, Access.P_LOCAL_PANEL)) {
+            col.addView(Ui.text(this, "Local control is not enabled for this tablet.", 13f, th.muted))
+            return
+        }
+        fold(col, "asba", "SBA") { box ->
+            val c = addCard(box)
+            val names = listOf("Dual Term", "2nd Term", "Final Term")
+            for (i in 1..3) c.addView(Ui.button(this, (if (actionTerm == i) "\u25CF " else "") + names[i - 1], th, actionTerm == i) {
+                actionTerm = i; actionOverwrite = false; render(true)
+            })
+            c.addView(Ui.button(this, "Overwrite: " + if (actionOverwrite) "ON" else "OFF", th, false) { actionOverwrite = !actionOverwrite; render(true) })
+            runButtons(c, 2, names[actionTerm - 1])
+        }
+        fold(col, "amonthly", "Monthly Test") { box -> runButtons(addCard(box), 1, "Monthly Test") }
+    }
+
+    private fun runButtons(c: LinearLayout, panelTab: Int, label: String) {
+        val overwrite = panelTab == 2 && actionOverwrite
+        fun go(dry: Boolean, limit: Int, failedOnly: Boolean) {
+            val svc = HelperService.instance
+            if (svc == null) { toast("Enable Accessibility first"); return }
+            val error = svc.appRun(panelTab, actionTerm, dry, limit, failedOnly, overwrite)
+            if (error != null) toast(error) else { tab = "home"; render(true) }
+        }
+        fun confirm(what: String, limit: Int, failedOnly: Boolean) {
+            AlertDialog.Builder(this).setTitle("Upload marks to SIS?")
+                .setMessage("$label: $what. Overwrite is ${if (overwrite) "ON" else "OFF"}.")
+                .setPositiveButton("Start") { _, _ -> go(false, limit, failedOnly) }
+                .setNegativeButton("Cancel", null).show()
+        }
+        c.addView(Ui.button(this, "Dry Run", th, false) { go(true, 0, false) })
+        c.addView(Ui.button(this, "Run 5", th) { confirm("first 5 students", 5, false) })
+        c.addView(Ui.button(this, "Run All", th) { confirm("all students", 0, false) })
+        c.addView(Ui.button(this, "Rerun Failed", th, false) { confirm("failed students", 0, true) })
+        c.addView(Ui.button(this, "Stop", th, false) { HelperService.instance?.requestStop("local_stop"); render(true) })
+    }
+
     // ---------------------------------------------------------------- Verification
     private fun verifyContent(col: LinearLayout) {
         title(col, "VERIFICATION")
@@ -595,6 +639,12 @@ class MainActivity : Activity() {
             if (svc == null) { toast("Enable Accessibility first"); return }
             val error = svc.startSbaVerification(limit)
             if (error != null) toast(error) else { tab = "home"; render(true) }
+        }
+        if (Access.can(this, Access.P_LOCAL_UPLOAD)) for (term in 1..2) {
+            sbaCard.addView(Ui.button(this, "Import verification CSV (" + (if (term == 1) "1st" else "2nd") + " Term)", th, false) {
+                if (HelperService.instance?.isRunnerBusy() == true) toast("Wait for the current job")
+                else startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply { addCategory(Intent.CATEGORY_OPENABLE); type = "*/*" }, 43 + term)
+            })
         }
         if (Access.can(this, Access.P_SAVE_REPORT)) {
             sbaCard.addView(Ui.button(this, "Verify first 5 students", th) { startSba(5) })
@@ -837,6 +887,15 @@ class MainActivity : Activity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         val uri = data?.data
+        if ((requestCode == 44 || requestCode == 45) && resultCode == RESULT_OK && uri != null) {
+            if (!Access.can(this, Access.P_LOCAL_UPLOAD) || HelperService.instance?.isRunnerBusy() == true) { toast("Import not allowed or runner busy"); return }
+            try {
+                val text = contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: error("Cannot read CSV")
+                toast("${SbaVerification.importFile(this, requestCode - 43, text)} students imported for verification")
+                render(true)
+            } catch (e: Exception) { toast("Import error: " + e.message) }
+            return
+        }
         if (requestCode == 43 && resultCode == RESULT_OK && uri != null) {
             if (!Access.can(this, Access.P_LOCAL_UPLOAD) || HelperService.instance?.isRunnerBusy() == true) { toast("Import not allowed or runner busy"); return }
             try {
