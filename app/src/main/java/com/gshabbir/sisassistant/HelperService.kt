@@ -280,19 +280,29 @@ class HelperService : AccessibilityService() {
         header.gravity = Gravity.CENTER_VERTICAL
         val status = TextView(this)
         status.setTextColor(0xFFFFFFFF.toInt())
-        status.textSize = 15f
+        status.textSize = 13f
+        status.maxLines = 2
         status.typeface = Typeface.DEFAULT_BOLD
         status.text = "SIS Assistant"
         statusView = status
         val slp = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         slp.rightMargin = dp(8)
         header.addView(status, slp)
-        header.addView(chip("\u2013", 0xFF4A5568.toInt()) { minimize() })
-        header.addView(chip("\u2715", 0xFF8A3030.toInt()) { closeAll() })
+        header.addView(chip("Dump", 0xFF5A6B8C.toInt()) { dump(0) })
+        header.addView(chip("Log", 0xFF5A6B8C.toInt()) { saveFile(Store.readLog(this), "sis_log_", ".txt") })
+        for (b in listOf(chip("\u2013", 0xFF4A5568.toInt()) { minimize() }, chip("\u2715", 0xFF8A3030.toInt()) { closeAll() })) {
+            b.textSize = 18f
+            b.setPadding(0, 0, 0, 0)
+            val big = LinearLayout.LayoutParams(dp(42), dp(42))
+            big.leftMargin = dp(4)
+            header.addView(b, big)
+        }
 
         val noteTv = TextView(this)
         noteTv.setTextColor(0xFFB8C4D9.toInt())
-        noteTv.textSize = 12f
+        noteTv.textSize = 11f
+        noteTv.maxLines = 1
+        noteTv.ellipsize = android.text.TextUtils.TruncateAt.END
         noteTv.setPadding(0, dp(2), dp(6), dp(6))
         noteTv.visibility = View.GONE
         noteView = noteTv
@@ -417,7 +427,8 @@ class HelperService : AccessibilityService() {
         val r2 = TextView(this)
         r2.setTextColor(0xFFB8C4D9.toInt())
         r2.textSize = 12f
-        r2.setPadding(0, dp(4), 0, 0)
+        r2.setPadding(dp(10), 0, dp(4), dp(2))
+        r2.gravity = Gravity.END
         remoteLine2 = r2
         val stopRow = LinearLayout(this)
         stopRow.orientation = LinearLayout.HORIZONTAL
@@ -425,17 +436,18 @@ class HelperService : AccessibilityService() {
         val stopChip = chip("\u25A0 Stop", 0xFFD64545.toInt()) { runner?.stop("local_stop"); note("Stop requested") }
         stopChip.visibility = View.GONE
         remoteStopChip = stopChip
-        stopRow.addView(chip("Dump", 0xFF5A6B8C.toInt()) { dump(0) })
-        stopRow.addView(chip("Log", 0xFF5A6B8C.toInt()) { saveFile(Store.readLog(this), "sis_log_", ".txt") })
-        rbox.addView(r1)
+        val textRow = LinearLayout(this)
+        textRow.orientation = LinearLayout.HORIZONTAL
+        textRow.gravity = Gravity.CENTER_VERTICAL
+        textRow.addView(r1, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        textRow.addView(r2)
+        rbox.addView(textRow)
         val progressRow = LinearLayout(this)
         progressRow.orientation = LinearLayout.HORIZONTAL
         progressRow.gravity = Gravity.CENTER_VERTICAL
         progressRow.addView(track, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         progressRow.addView(stopChip)
         rbox.addView(progressRow)
-        rbox.addView(r2)
-        rbox.addView(stopRow)
         remoteBox = rbox
 
         full.addView(actions)
@@ -578,13 +590,15 @@ class HelperService : AccessibilityService() {
             p.visibility = View.GONE
         }
         params.width = if (state == 1) WindowManager.LayoutParams.WRAP_CONTENT else WindowManager.LayoutParams.MATCH_PARENT
-        params.gravity = Gravity.TOP or (if (state == 1) Gravity.END else Gravity.START)
+        params.gravity = Gravity.TOP or Gravity.START
+        // The small button stays wherever it was last dropped (first time: right edge).
+        params.x = if (state != 1) 0 else if (miniX >= 0) miniX else resources.displayMetrics.widthPixels - dp(46)
         try { m.updateViewLayout(p, params) } catch (_: Exception) { }
         // fix the position once the new size is known
         p.post {
             val dm = resources.displayMetrics
             if (state == 1) {
-                params.x = 0
+                params.x = params.x.coerceIn(0, maxOf(0, dm.widthPixels - p.width))
             } else if (state == 0) {
                 params.x = 0
                 params.y = params.y.coerceIn(0, maxOf(0, dm.heightPixels - p.height))
@@ -604,6 +618,7 @@ class HelperService : AccessibilityService() {
     }
 
     private var closeArmedAt = 0L
+    private var miniX = -1
 
     /**
      * Close (x): needs a second tap within 5 seconds, then stops any running job (a person's stop,
@@ -630,7 +645,8 @@ class HelperService : AccessibilityService() {
         val params = lp ?: return
         val m = wm ?: return
         val dm = resources.displayMetrics
-        params.x = 0
+        params.x = if (state == 1) (params.x + dx).coerceIn(0, maxOf(0, dm.widthPixels - p.width)) else 0
+        if (state == 1) miniX = params.x
         params.y = (params.y + dy).coerceIn(0, maxOf(0, dm.heightPixels - p.height))
         try { m.updateViewLayout(p, params) } catch (_: Exception) { }
         if (state == 1) showCloseTarget()
@@ -682,8 +698,6 @@ class HelperService : AccessibilityService() {
         val m = wm ?: return
         val dm = resources.displayMetrics
         dockLeft = false
-        (miniBtn?.layoutParams as? LinearLayout.LayoutParams)?.gravity = Gravity.END
-        params.x = 0
         try { m.updateViewLayout(p, params) } catch (_: Exception) { }
     }
 
@@ -713,7 +727,7 @@ class HelperService : AccessibilityService() {
             remoteLine1?.text = "${job.processed}/${job.total}  $pct%" + (if (job.dry) " \u00B7 DRY RUN" else "") +
                 (if (job.paused) " \u00B7 PAUSED" else "")
             setBar(pct)
-            remoteLine2?.text = "Elapsed ${clock(elapsed)} \u00B7 Left $left"
+            remoteLine2?.text = "\u23F1 ${clock(elapsed)} \u00B7 Left $left"
         } else {
             remoteLine1?.text = "Start from the app: Action tab"
             setBar(0)
@@ -748,7 +762,7 @@ class HelperService : AccessibilityService() {
         val remote = remoteMode()
         val job = runner?.live
         val t = if (job == null) "SIS Assistant" + (if (remote) " \u00B7 Remote" else "")
-            else "${job.label}  ${job.ok}/${job.total} OK" + (if (job.failed > 0) "  \u2022 ${job.failed} FAIL" else "")
+            else "${job.label} \u00B7 ${job.ok} OK" + (if (job.failed > 0) "  \u2022 ${job.failed} FAIL" else "")
         statusView?.text = t
         applyRemoteMode()
         val nv = noteView ?: return
