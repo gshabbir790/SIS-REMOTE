@@ -465,7 +465,7 @@ class HelperService : AccessibilityService() {
         val mbg = GradientDrawable()
         mbg.shape = GradientDrawable.OVAL
         mbg.setColor(0xFF2563EB.toInt())
-        mbg.setStroke(dp(2), 0xFFFFFFFF.toInt())
+        mbg.setStroke(dp(3), 0xFFFFC107.toInt())   // golden ring
         mini.background = mbg
         mini.visibility = View.GONE
         mini.setOnClickListener { state = 0; applyState() }
