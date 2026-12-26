@@ -213,6 +213,8 @@ class Runner(private val svc: HelperService) {
                 waitFor(12000) { if (sisInForeground()) true else null }
                 continue
             }
+            // "Unable to connect" can cover any screen, also during a read-only run.
+            if (clearNetworkError()) { Thread.sleep(3000); continue }
             if (!readOnly && dismissDialog()) continue
             val screen = waitFor(6000) { val sc = sisScreen(); if (sc != "unknown") sc else null } ?: "unknown"
             if (stopFlag) return null
@@ -224,6 +226,7 @@ class Runner(private val svc: HelperService) {
                 }
                 "students" -> if (ensureSearch(readOnly)) return null
                 else -> {
+                    if (clearNetworkError()) { Thread.sleep(3000); continue }
                     if (readOnly) return "Unrecognized SIS screen; open SIS home or Students and retry"
                     if (backs >= 6) return "Could not reach Students > Search Students. The SIS app may be on a screen that needs you (for example a login)."
                     backs++
