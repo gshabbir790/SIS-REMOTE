@@ -1269,6 +1269,90 @@ class Runner(private val svc: HelperService) {
         return when { seen.isEmpty() -> fail("NO RESULT FOUND", "No readable subjects"); partial -> fail("PARTIAL DATA", "Missing or ambiguous subject data"); else -> r.put("status","VERIFIED").put("error","") }
     }
 
+    fun startSbaVerification(limit: Int): String? {
+        if (running) return "Already running"
+        Access.denyReason(ctx, false)?.let { return it }
+        if (!Access.can(ctx, Access.P_SAVE_REPORT)) return "Report export is not allowed"
+        val list = SbaVerification.students(ctx)
+        if (list.isEmpty()) return "Import SBA 1st and 2nd Term files first"
+        stopFlag = false; stopReason = ""; pauseRequested = false; paused = false; running = true
+        val end = if (limit > 0) minOf(limit, list.size) else list.size
+        val started = System.currentTimeMillis()
+        live = LiveState(true, "SBA verification", end, 0, 0, 0, 0, 0, 0, "", "", "starting", false, started, started, false, "running")
+        Thread {
+            var completion = "stopped"
+            try {
+                val navError = openSisToSearch(readOnly = true)
+                if (navError != null || !onSearch()) { completion = "failed"; svc.note("SBA verification: ${navError ?: "Search unavailable"}"); return@Thread }
+                var done = 0; var ok = 0; var failed = 0
+                for (i in 0 until end) {
+                    if (svc.isScreenLockedOrOff()) stop("screen_locked")
+                    while (pauseRequested && !stopFlag) { paused = true; Thread.sleep(200) }
+                    paused = false
+                    if (stopFlag) break
+                    val s = list[i]
+                    if (SbaVerification.get(ctx, s)?.optString("status") == "READ") { done++; ok++; continue }
+                    live = live?.copy(row = i + 1, name = s.nameSis, roll = s.roll, stage = "verifying")
+                    val r = try { verifySba(s) } catch (e: Exception) {
+                        org.json.JSONObject().put("status", "READ ERROR").put("error", e.javaClass.simpleName)
+                    }
+                    if (stopFlag) break
+                    SbaVerification.save(ctx, s, r)
+                    done++; if (r.optString("status") == "READ") ok++ else failed++
+                    live = live?.copy(processed = done, ok = ok, failed = failed, updatedAt = System.currentTimeMillis())
+                    if (!onSearch() && !closeDryRunAndReturnToSearch()) { stop("unsafe_navigation"); break }
+                }
+                completion = if (!stopFlag && done == end) "completed" else "stopped"
+                svc.note(if (SbaVerification.export(ctx)) "SBA verification $completion; Excel saved in Downloads/SISHelper" else "Excel export failed")
+            } catch (e: Exception) { completion = "failed"; svc.note("SBA verification failed: ${e.javaClass.simpleName}") }
+            finally { running = false; paused = false; pauseRequested = false; live = live?.copy(finished = true, status = completion) }
+        }.apply { isDaemon = true }.start()
+        return null
+    }
+
+    /** Opens one student and reads both terms. Never types in a marks field and never submits. */
+    private fun verifySba(s: Student): org.json.JSONObject {
+        fun fail(status: String, detail: String) = org.json.JSONObject().put("status", status).put("error", detail)
+        if (!onSearch()) openSisToSearch(readOnly = true)
+        if (!onSearch()) return fail("READ ERROR", "Search unavailable")
+        val byFormB = s.formB.length == 13
+        val field = if (byFormB) byId("et_form_b").firstOrNull() else all().firstOrNull {
+            it.isEditable && ("${it.viewIdResourceName} ${it.hintText}").contains("enrol", true)
+        }
+        if (field == null) return fail("SEARCH FIELD MISSING", if (byFormB) "B-Form field not found" else "No B-Form, and no enrollment search field found")
+        byId("et_form_b").firstOrNull()?.let { setText(it, "") }
+        if (!setText(field, if (byFormB) s.formB else s.roll)) return fail("READ ERROR", "Search input failed")
+        val search = byId("btn_search").firstOrNull() ?: return fail("READ ERROR", "Search button missing")
+        click(search)
+        val row = waitFor(slowScreenMs) { findRow(s.nameSis.ifBlank { s.nameForm }, s.section, s.formB) }
+            ?: return fail("STUDENT NOT FOUND", "No matching search result")
+        click(row)
+        waitFor(slowScreenMs) { if (byId("btn_result").isNotEmpty()) true else null }
+            ?: return fail("READ ERROR", "Profile/Result button did not open")
+        Thread.sleep(600)
+        val name = byId("et_student_name").firstOrNull()?.t().orEmpty()
+        val shownB = byId("et_form_b").firstOrNull()?.t().orEmpty().filter { it.isDigit() }
+        if (name.isBlank() || sim(name, s.nameSis.ifBlank { s.nameForm }) < 0.8 || (byFormB && shownB != s.formB))
+            return fail("PROFILE MISMATCH", "Name or B-Form does not match")
+        val tab = byId("btn_result").firstOrNull() ?: return fail("READ ERROR", "Result tab not found")
+        click(tab)
+        waitFor(slowScreenMs) { if (byId("etTermOneObtain").any { it.isVisibleToUser }) true else null }
+            ?: return fail("READ ERROR", "Result fields not visible")
+        scrollResultsToTop()
+        val one = org.json.JSONObject(); val two = org.json.JSONObject()
+        var stall = 0
+        for (page in 0 until 60) {
+            val before = one.length() + two.length()
+            for (a in readSbaRows("etTermOneObtain", "tvTermOneTotal")) one.put(a.name, "${a.field.t().trim()}|${a.total}")
+            for (b in readSbaRows("etTermTwoObtain", "tvTermTwoTotal")) two.put(b.name, "${b.field.t().trim()}|${b.total}")
+            stall = if (one.length() + two.length() == before) stall + 1 else 0
+            if (stall >= 3 || stopFlag || !scrollResults(true)) break
+            Thread.sleep(600)
+        }
+        if (one.length() == 0 || one.length() != two.length()) return fail("READ ERROR", "Subject list was not fully read")
+        return org.json.JSONObject().put("status", "READ").put("1st", one).put("2nd", two)
+    }
+
     private fun closeVerification(): Boolean {
         repeat(4) {
             if (onSearch()) return true

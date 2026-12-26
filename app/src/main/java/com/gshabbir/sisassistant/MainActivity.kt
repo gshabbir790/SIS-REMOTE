@@ -537,6 +537,29 @@ class MainActivity : Activity() {
     // ---------------------------------------------------------------- Reports
     private fun reportsContent(col: LinearLayout) {
         title(col, "REPORTS")
+        val sbaCard = addCard(col)
+        sbaCard.addView(Ui.text(this, "SBA Verification (1st + 2nd Term)", 16f, th.ink, true))
+        val sbaList = SbaVerification.students(this)
+        val sbaDone = sbaList.count { SbaVerification.get(this, it)?.optString("status") == "READ" }
+        sbaCard.addView(Ui.text(this, "$sbaDone / ${sbaList.size} records read · Read-only, nothing is submitted", 12f, th.muted))
+        fun startSba(limit: Int) {
+            val svc = HelperService.instance
+            if (svc == null) { toast("Enable Accessibility first"); return }
+            val error = svc.startSbaVerification(limit)
+            if (error != null) toast(error) else { tab = "home"; render(true) }
+        }
+        if (Access.can(this, Access.P_SAVE_REPORT)) {
+            sbaCard.addView(Ui.button(this, "Verify first 5 students", th) { startSba(5) })
+            sbaCard.addView(Ui.button(this, "Start / Resume full verification", th) { startSba(0) })
+            sbaCard.addView(Ui.button(this, "Export verification Excel", th, false) {
+                if (HelperService.instance?.isRunnerBusy() == true) toast("Wait for the current job")
+                else toast(if (SbaVerification.export(this)) "Saved in Downloads/SISHelper" else "Export failed")
+            })
+            sbaCard.addView(Ui.button(this, "Clear verification progress", th, false) {
+                if (HelperService.instance?.isRunnerBusy() == true) toast("Wait for the current job")
+                else { SbaVerification.clear(this); render(true) }
+            })
+        }
         val verify = addCard(col)
         verify.addView(Ui.text(this, "Monthly Test Verification", 16f, th.ink, true))
         val saved = Verification.records(this).length()
