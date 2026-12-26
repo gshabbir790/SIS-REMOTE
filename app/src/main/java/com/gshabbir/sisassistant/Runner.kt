@@ -1316,11 +1316,10 @@ class Runner(private val svc: HelperService) {
         if (!onSearch()) openSisToSearch(readOnly = true)
         if (!onSearch()) return fail("READ ERROR", "Search unavailable")
         val byFormB = s.formB.length == 13
-        val field = if (byFormB) byId("et_form_b").firstOrNull() else all().firstOrNull {
-            it.isEditable && ("${it.viewIdResourceName} ${it.hintText}").contains("enrol", true)
-        }
+        val field = byId(if (byFormB) "et_form_b" else "et_enrollment_no").firstOrNull()
         if (field == null) return fail("SEARCH FIELD MISSING", if (byFormB) "B-Form field not found" else "No B-Form, and no enrollment search field found")
-        byId("et_form_b").firstOrNull()?.let { setText(it, "") }
+        // Clear both search keys so a previous student's value cannot filter this search.
+        for (id in listOf("et_form_b", "et_enrollment_no")) byId(id).firstOrNull()?.let { setText(it, "") }
         if (!setText(field, if (byFormB) s.formB else s.roll)) return fail("READ ERROR", "Search input failed")
         val search = byId("btn_search").firstOrNull() ?: return fail("READ ERROR", "Search button missing")
         click(search)
