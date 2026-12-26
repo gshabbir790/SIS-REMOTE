@@ -367,8 +367,6 @@ class HelperService : AccessibilityService() {
                 if (error != null) note(error)
             }
         }
-        actions.addView(readMarks)
-        actions.addView(suggest)
         actions.addView(row2)
         actions.visibility = View.GONE
         actionBox = actions
@@ -561,6 +559,8 @@ class HelperService : AccessibilityService() {
         } else {
             p.visibility = View.GONE
         }
+        params.width = if (state == 1) WindowManager.LayoutParams.WRAP_CONTENT else WindowManager.LayoutParams.MATCH_PARENT
+        params.gravity = Gravity.TOP or (if (state == 1) Gravity.END else Gravity.START)
         try { m.updateViewLayout(p, params) } catch (_: Exception) { }
         // fix the position once the new size is known
         p.post {
@@ -615,11 +615,50 @@ class HelperService : AccessibilityService() {
         params.x = 0
         params.y = (params.y + dy).coerceIn(0, maxOf(0, dm.heightPixels - p.height))
         try { m.updateViewLayout(p, params) } catch (_: Exception) { }
+        if (state == 1) showCloseTarget()
+    }
+
+    private var closeTarget: android.widget.TextView? = null
+
+    private fun inCloseZone(): Boolean {
+        val p = panel ?: return false
+        val y = lp?.y ?: return false
+        return y + p.height >= resources.displayMetrics.heightPixels - dp(150)
+    }
+
+    private fun showCloseTarget() {
+        val m = wm ?: return
+        if (closeTarget == null) {
+            val t = android.widget.TextView(this)
+            t.text = "\u2715 Close"
+            t.textSize = 18f
+            t.setTextColor(0xFFFFFFFF.toInt())
+            t.setPadding(dp(24), dp(14), dp(24), dp(14))
+            val at = WindowManager.LayoutParams(WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT,
+                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE, PixelFormat.TRANSLUCENT)
+            at.gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+            at.y = dp(40)
+            try { m.addView(t, at); closeTarget = t } catch (_: Exception) { return }
+        }
+        closeTarget?.setBackgroundColor(if (inCloseZone()) 0xFFDC2626.toInt() else 0xCC334155.toInt())
+    }
+
+    private fun hideCloseTarget() {
+        closeTarget?.let { try { wm?.removeView(it) } catch (_: Exception) { } }
+        closeTarget = null
     }
 
     /** When the small button is released it sticks to the nearest screen edge. */
     private fun snapIfMini() {
         if (state != 1) return
+        hideCloseTarget()
+        if (inCloseZone()) {
+            // Dropping on the target is deliberate, so no second confirmation.
+            closeArmedAt = System.currentTimeMillis()
+            closeAll()
+            return
+        }
         val p = panel ?: return
         val params = lp ?: return
         val m = wm ?: return

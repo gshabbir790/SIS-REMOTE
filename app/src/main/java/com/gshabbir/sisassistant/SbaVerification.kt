@@ -20,37 +20,35 @@ object SbaVerification {
     fun export(c: Context): Boolean {
         if (!Access.can(c, Access.P_SAVE_REPORT)) return false
         val second = Store.secondTerm(c)
-        val rows = mutableListOf(listOf("Roll / Enrollment", "Student", "B-Form", "Section", "Status", "Details"))
-        val marks = mutableListOf(listOf("Roll / Enrollment", "Student", "Section", "Term", "Subject",
-            "SIS marks", "Total", "File marks", "Result"))
-        val count = linkedMapOf<String, Int>()
-        for (s in students(c)) {
-            val r = get(c, s)
-            var status = r?.optString("status") ?: "NOT PROCESSED"
-            val issues = mutableListOf<String>()
-            if (status == "READ") {
-                for ((term, file) in listOf("1st" to s.marks, "2nd" to second[s.formB]?.marks.orEmpty())) {
-                    val sis = r!!.getJSONObject(term)
-                    for (name in sis.keys()) {
-                        val (got, total) = sis.getString(name).split("|")
-                        val want = file.entries.firstOrNull { it.key.equals(name, true) }?.value.orEmpty()
-                        val res = when {
-                            got.isBlank() -> "NOT SAVED"
-                            want.isBlank() -> "SAVED (not in file)"
-                            same(got, want) -> "MATCH"
-                            else -> "DIFFERENT"
-                        }
-                        if (res == "NOT SAVED" || res == "DIFFERENT") issues.add("$term $name $res")
-                        marks.add(listOf(s.roll, s.nameSis, s.section, term, name, got, total, want, res))
+        val all = students(c)
+        val sheets = mutableListOf<Pair<String, List<List<String>>>>()
+        for ((term, label) in listOf("1st" to "1st Term", "2nd" to "2nd Term")) {
+            // Subject columns come from what SIS showed, not from the imported file.
+            val subjects = linkedSetOf<String>()
+            for (s in all) get(c, s)?.optJSONObject(term)?.keys()?.forEach { subjects.add(it) }
+            val rows = mutableListOf(listOf("Roll / Enrollment", "Student", "Father Name", "B-Form", "Section") +
+                subjects + listOf("Status", "Remarks"))
+            for (s in all) {
+                val r = get(c, s)
+                val sis = r?.optJSONObject(term)
+                val file = if (term == "1st") s.marks else second[s.formB]?.marks.orEmpty()
+                val issues = mutableListOf<String>()
+                val cells = subjects.map { name ->
+                    val got = sis?.optString(name).orEmpty().substringBefore("|")
+                    val want = file.entries.firstOrNull { it.key.equals(name, true) }?.value.orEmpty()
+                    if (sis?.has(name) == true) {
+                        if (got.isBlank()) issues.add("$name not saved")
+                        else if (want.isNotBlank() && !same(got, want)) issues.add("$name differs (file $want)")
                     }
+                    got
                 }
-                status = if (issues.isEmpty()) "VERIFIED" else "CHECK"
+                val status = if (sis == null) r?.optString("status") ?: "NOT PROCESSED"
+                    else if (issues.isEmpty()) "VERIFIED" else "CHECK"
+                rows.add(listOf(s.roll, s.nameSis.ifBlank { s.nameForm }, s.fatherSis.ifBlank { s.fatherForm },
+                    s.formB, s.section) + cells + listOf(status, issues.joinToString("; ").ifBlank { r?.optString("error").orEmpty() }))
             }
-            count[status] = (count[status] ?: 0) + 1
-            rows.add(listOf(s.roll, s.nameSis, s.formB, s.section, status,
-                issues.joinToString("; ").ifBlank { r?.optString("error").orEmpty() }))
+            sheets.add(label to rows)
         }
-        val summary = listOf(listOf("Status", "Students")) + count.map { listOf(it.key, it.value.toString()) }
         return try {
             val v = ContentValues().apply {
                 put(MediaStore.Downloads.DISPLAY_NAME, "SIS_SBA_Verification_${Exporter.stamp()}.xlsx")
@@ -59,7 +57,7 @@ object SbaVerification {
             }
             val uri = c.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v) ?: return false
             c.contentResolver.openOutputStream(uri)?.use {
-                Xlsx.write(it, listOf("Students" to rows, "Marks" to marks, "Summary" to summary))
+                Xlsx.write(it, sheets)
             } ?: return false
             true
         } catch (_: Exception) { false }

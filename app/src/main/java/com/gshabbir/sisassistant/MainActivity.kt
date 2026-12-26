@@ -217,6 +217,22 @@ class MainActivity : Activity() {
         parent.addView(t)
     }
 
+    private var openCard = ""
+
+    /** A clickable card; only one is open at a time. */
+    private fun fold(col: LinearLayout, key: String, name: String, body: (LinearLayout) -> Unit) {
+        val open = openCard == key
+        val head = addCard(col)
+        head.addView(Ui.text(this, name + if (open) "   \u2212" else "   +", 16f, th.ink, true))
+        head.setOnClickListener { openCard = if (open) "" else key; render(true) }
+        if (open) {
+            val box = LinearLayout(this)
+            box.orientation = LinearLayout.VERTICAL
+            col.addView(box)
+            body(box)
+        }
+    }
+
     private fun addCard(parent: LinearLayout): LinearLayout {
         val c = Ui.card(this, th)
         parent.addView(c, Ui.lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 6, 6, this))
@@ -277,6 +293,7 @@ class MainActivity : Activity() {
             "live" -> homeContent(col)
             "reports" -> reportsContent(col)
             "guide" -> guideContent(col)
+            "verify" -> verifyContent(col)
             "settings" -> settingsContent(col)
             else -> homeContent(col)
         }
@@ -301,8 +318,12 @@ class MainActivity : Activity() {
         val mid = LinearLayout(this)
         mid.orientation = LinearLayout.VERTICAL
         mid.setPadding(d(12), 0, d(8), 0)
+        mid.orientation = LinearLayout.HORIZONTAL
+        mid.gravity = Gravity.CENTER_VERTICAL
         mid.addView(Ui.text(this, "SIS Assistant", 18f, Color.WHITE, true))
-        mid.addView(Ui.text(this, Build.MODEL ?: "Android tablet", 12f, 0xFFB7C6E6.toInt()))
+        val dot = Ui.text(this, "  \u25CF", 16f, if (RemoteAgent.isConnected()) 0xFF22C55E.toInt() else 0xFFEF4444.toInt())
+        dot.contentDescription = if (RemoteAgent.isConnected()) "Connected" else "Offline"
+        mid.addView(dot)
         top.addView(mid, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         fun hbtn(icon: String, go: String) {
             val b = LinearLayout(this)
@@ -320,15 +341,11 @@ class MainActivity : Activity() {
         val chips = LinearLayout(this)
         chips.orientation = LinearLayout.HORIZONTAL
         chips.setPadding(0, d(10), 0, 0)
-        val online = RemoteAgent.isConnected()
-        chips.addView(Ui.chip(this, if (online) "Connected" else "Offline", if (online) 0xFF86EFAC.toInt() else 0xFFFCA5A5.toInt(), 0x26FFFFFF))
         val lp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         lp.leftMargin = d(8)
-        val auth = Access.statusWord(Access.level(this))
-        val remote = if (Access.isActive(this)) {
-            if (HelperService.instance?.isRunnerBusy() == true) " · Remote Management Busy" else " · Remote Management Ready"
-        } else ""
-        chips.addView(Ui.chip(this, "Authorization: " + auth + remote, 0xFFFDE68A.toInt(), 0x26FFFFFF), lp)
+        chips.addView(Ui.chip(this, "Authorization: " + Access.statusWord(Access.level(this)), 0xFFFDE68A.toInt(), 0x26FFFFFF))
+        val remote = if (!Access.isActive(this)) "Unavailable" else if (HelperService.instance?.isRunnerBusy() == true) "Busy" else "Ready"
+        chips.addView(Ui.chip(this, "Remote Management: " + remote, 0xFFFDE68A.toInt(), 0x26FFFFFF), lp)
         h.addView(chips)
         return h
     }
@@ -340,7 +357,7 @@ class MainActivity : Activity() {
         bar.elevation = d(8).toFloat()
         val items = listOf(
             Triple("home", "Dashboard", "grid"), 
-            Triple("reports", "Reports", "report"), Triple("guide", "Guidebook", "book"), Triple("settings", "Settings", "gear")
+            Triple("verify", "Verification", "check"), Triple("reports", "Reports", "report"), Triple("settings", "Settings", "gear")
         )
         for ((k, label, icon) in items) {
             val sel = tab == k
@@ -371,14 +388,15 @@ class MainActivity : Activity() {
             w.addView(Ui.button(this, "Enable Accessibility", th) { openAccessibility() }, Ui.lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 10, 0, this))
         }
 
-        title(col, "DEVICE STATUS")
-        val ds = addCard(col)
+        fold(col, "device", "Device status") { box ->
+        val ds = addCard(box)
         val level = Access.level(this)
         kv(ds, "Device status", chipKind(Access.statusWord(level), if (level == Access.Level.ACTIVE) "ok" else "bad"))
         kv(ds, "Accessibility", chipKind(if (HelperService.instance != null) "Enabled" else "Disabled", if (HelperService.instance != null) "ok" else "bad"))
         kv(ds, "Last synchronization", Ui.text(this, timeText(Access.lastSyncMs(this)), 13f, th.ink))
         val allowed = Access.ALL.count { Access.granted(this, it) }
         kv(ds, "Administrator permissions", if (Access.permissionsSet(this)) chipKind("$allowed of ${Access.ALL.size} allowed", "info") else chipKind("Not set yet", "warn"))
+        }
 
         val lv = HelperService.instance?.liveState()
         if (lv != null && !lv.finished) {
@@ -394,11 +412,12 @@ class MainActivity : Activity() {
         }
 
         title(col, "PROCESSING OVERVIEW")
-        overviewCard(col, "Monthly Test", "", "report")
-        val sbaCard = overviewCard(col, "SBA", "sba$sbaTerm", "grid")
+        fold(col, "monthly", "Monthly Test") { overviewCard(it, "Monthly Test", "", "report") }
+        fold(col, "sba", "SBA Test") { box ->
+        val sbaCard = overviewCard(box, "SBA", "sba$sbaTerm", "grid")
         val seg = LinearLayout(this)
         seg.orientation = LinearLayout.HORIZONTAL
-        val names = listOf("1st Term", "2nd Term", "Final Term")
+        val names = listOf("Dual Term", "2nd Term", "Final Term")
         for (i in 1..3) {
             val on = sbaTerm == i
             val b = Ui.text(this, names[i - 1], 13f, if (on) th.priInk else th.ink, on)
@@ -411,6 +430,7 @@ class MainActivity : Activity() {
             seg.addView(b, lp)
         }
         sbaCard.addView(seg, 1, Ui.lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 8, 4, this))
+        }
 
         quickActions(col)
     }
@@ -444,16 +464,6 @@ class MainActivity : Activity() {
     }
 
     private fun quickActions(col: LinearLayout) {
-        // Setup and device management are available in Settings only.
-        val proc = ArrayList<LinearLayout>()
-        if (Access.can(this, Access.P_FLOAT)) proc.add(tile("panel", "Floating panel", "Show over the SIS app", th.pri) {
-            val svc = HelperService.instance
-            if (svc != null) svc.reopenPanel() else toast("First enable SIS Assistant in Accessibility settings")
-        })
-        
-        title(col, "PROCESSING")
-        tiles(col, proc)
-
         val rep = ArrayList<LinearLayout>()
         if (Access.can(this, Access.P_SAVE_REPORT)) rep.add(tile("save", "Save report", "Export to Downloads", th.pri) { saveReportFlow() })
         rep.add(tile("report", "Reports", "Summary per tab", th.pri) { tab = "reports"; render(true) })
@@ -534,33 +544,11 @@ class MainActivity : Activity() {
         }
     }
 
-    // ---------------------------------------------------------------- Reports
-    private fun reportsContent(col: LinearLayout) {
-        title(col, "REPORTS")
-        val sbaCard = addCard(col)
-        sbaCard.addView(Ui.text(this, "SBA Verification (1st + 2nd Term)", 16f, th.ink, true))
-        val sbaList = SbaVerification.students(this)
-        val sbaDone = sbaList.count { SbaVerification.get(this, it)?.optString("status") == "READ" }
-        sbaCard.addView(Ui.text(this, "$sbaDone / ${sbaList.size} records read · Read-only, nothing is submitted", 12f, th.muted))
-        fun startSba(limit: Int) {
-            val svc = HelperService.instance
-            if (svc == null) { toast("Enable Accessibility first"); return }
-            val error = svc.startSbaVerification(limit)
-            if (error != null) toast(error) else { tab = "home"; render(true) }
-        }
-        if (Access.can(this, Access.P_SAVE_REPORT)) {
-            sbaCard.addView(Ui.button(this, "Verify first 5 students", th) { startSba(5) })
-            sbaCard.addView(Ui.button(this, "Start / Resume full verification", th) { startSba(0) })
-            sbaCard.addView(Ui.button(this, "Export verification Excel", th, false) {
-                if (HelperService.instance?.isRunnerBusy() == true) toast("Wait for the current job")
-                else toast(if (SbaVerification.export(this)) "Saved in Downloads/SISHelper" else "Export failed")
-            })
-            sbaCard.addView(Ui.button(this, "Clear verification progress", th, false) {
-                if (HelperService.instance?.isRunnerBusy() == true) toast("Wait for the current job")
-                else { SbaVerification.clear(this); render(true) }
-            })
-        }
-        val verify = addCard(col)
+    // ---------------------------------------------------------------- Verification
+    private fun verifyContent(col: LinearLayout) {
+        title(col, "VERIFICATION")
+        fold(col, "vmonthly", "Monthly Test Verification") { box ->
+        val verify = addCard(box)
         verify.addView(Ui.text(this, "Monthly Test Verification", 16f, th.ink, true))
         val saved = Verification.records(this).length()
         val total = Verification.master(this).length()
@@ -595,6 +583,37 @@ class MainActivity : Activity() {
                     .setNegativeButton("Cancel", null).show()
             })
         }
+        }
+        fold(col, "vsba", "SBA Test Verification") { box ->
+        val sbaCard = addCard(box)
+        sbaCard.addView(Ui.text(this, "SBA Verification (1st + 2nd Term)", 16f, th.ink, true))
+        val sbaList = SbaVerification.students(this)
+        val sbaDone = sbaList.count { SbaVerification.get(this, it)?.optString("status") == "READ" }
+        sbaCard.addView(Ui.text(this, "$sbaDone / ${sbaList.size} records read · Read-only, nothing is submitted", 12f, th.muted))
+        fun startSba(limit: Int) {
+            val svc = HelperService.instance
+            if (svc == null) { toast("Enable Accessibility first"); return }
+            val error = svc.startSbaVerification(limit)
+            if (error != null) toast(error) else { tab = "home"; render(true) }
+        }
+        if (Access.can(this, Access.P_SAVE_REPORT)) {
+            sbaCard.addView(Ui.button(this, "Verify first 5 students", th) { startSba(5) })
+            sbaCard.addView(Ui.button(this, "Start / Resume full verification", th) { startSba(0) })
+            sbaCard.addView(Ui.button(this, "Export verification Excel", th, false) {
+                if (HelperService.instance?.isRunnerBusy() == true) toast("Wait for the current job")
+                else toast(if (SbaVerification.export(this)) "Saved in Downloads/SISHelper" else "Export failed")
+            })
+            sbaCard.addView(Ui.button(this, "Clear verification progress", th, false) {
+                if (HelperService.instance?.isRunnerBusy() == true) toast("Wait for the current job")
+                else { SbaVerification.clear(this); render(true) }
+            })
+        }
+        }
+    }
+
+    // ---------------------------------------------------------------- Reports
+    private fun reportsContent(col: LinearLayout) {
+        title(col, "REPORTS")
         val scopes = listOf("" to "Monthly Test", "sba1" to "SBA - 1st Term", "sba2" to "SBA - 2nd Term", "sba3" to "SBA - Final Term")
         for ((sc, label) in scopes) {
             val o = Store.overviewFor(this, sc)
@@ -767,6 +786,10 @@ class MainActivity : Activity() {
 
         title(col, "ACTIONS")
         val actions = ArrayList<LinearLayout>()
+        if (Access.can(this, Access.P_FLOAT)) actions.add(tile("panel", "Floating panel", "Show over SIS", th.pri) {
+            val svc = HelperService.instance
+            if (svc != null) svc.reopenPanel() else toast("First enable SIS Assistant in Accessibility settings")
+        })
         actions.add(tile("shield", "Check access", "Ask the server now", th.pri) {
             toast("Checking\u2026")
             RemoteAgent.checkNow { m -> runOnUiThread { toast(m); render(true) } }
