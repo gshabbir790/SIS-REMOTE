@@ -48,7 +48,16 @@ object Verification {
             for (j in 0 until a.length()) { val v = a.getJSONObject(j).optString("name"); subjects.putIfAbsent(subjectKey(v), v) }
         }
         val header = mutableListOf("Section", "Student Name", "Father Name", "B-Form", "Enrollment Number")
-        subjects.values.forEach { header.add("$it – Obtained Marks"); header.add("$it – Total Marks") }
+        fun marks(t: String) = t.replace("/", "").trim()
+        for ((k, label) in subjects) {
+            val totals = linkedSetOf<String>()
+            for (b in records.keys()) records.optJSONObject(b)?.optJSONArray("subjects")?.let { a ->
+                for (j in 0 until a.length()) a.getJSONObject(j).let {
+                    if (subjectKey(it.optString("name")) == k) marks(it.optString("total")).let { t -> if (t.isNotBlank()) totals.add(t) }
+                }
+            }
+            header.add(if (totals.isEmpty()) label else "$label (/${totals.joinToString()})")
+        }
         header.addAll(listOf("Total Obtained", "Total Marks", "Percentage", "Verification Status", "Error Details", "Profile Found", "Monthly Test Opened", "Result Read", "Subjects Detected"))
         val rows = mutableListOf<List<String>>(header)
         val status = mutableMapOf<String, Int>(); val stats = linkedMapOf<String, IntArray>()
@@ -65,8 +74,8 @@ object Verification {
                 s.optString("form", s.optString("b")), s.optString("enrollment"))
             var sum = 0.0; var max = 0.0; var any = false
             for (k in subjects.keys) {
-                val v = map[k]; val obtained = v?.optString("obtained", "") ?: ""; val total = v?.optString("total", "") ?: ""
-                line.add(obtained); line.add(total)
+                val v = map[k]; val obtained = v?.optString("obtained", "") ?: ""; val total = marks(v?.optString("total", "") ?: "")
+                line.add(obtained)
                 if (v != null) {
                     max += total.toDoubleOrNull() ?: 0.0
                     obtained.toDoubleOrNull()?.let { sum += it }

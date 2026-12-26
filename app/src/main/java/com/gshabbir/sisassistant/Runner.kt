@@ -1178,7 +1178,7 @@ class Runner(private val svc: HelperService) {
         }
         val form = s.optString("form", b)
         val byForm = form.length == 13
-        for (id in listOf("et_form_b", "et_enrollment_no")) byId(id).firstOrNull()?.let { setText(it, "") }
+        clearIfFilled(if (byForm) "et_enrollment_no" else "et_form_b")
         val field = byId(if (byForm) "et_form_b" else "et_enrollment_no").firstOrNull() ?: return fail("READ ERROR", "Search field missing")
         if (!setText(field, if (byForm) form else s.optString("enrollment"))) return fail("READ ERROR", "Search input failed")
         val search = byId("btn_search").firstOrNull() ?: return fail("READ ERROR", "Search button missing")
@@ -1209,7 +1209,7 @@ class Runner(private val svc: HelperService) {
             closeVerification(); return fail("PROFILE MISMATCH", "Profile B-Form or name could not be verified")
         }
         r.put("found",true).put("name", name)
-            .put("father", byId("et_father_gaurdian_name").firstOrNull()?.t().orEmpty())
+            .put("father", fatherName())
             .put("class", byId("et_class").firstOrNull()?.t().orEmpty())
         live = live?.copy(stage="opening_monthly_test")
         val tab = byId("btn_monthly_test").firstOrNull()
@@ -1330,8 +1330,7 @@ class Runner(private val svc: HelperService) {
         val byFormB = s.formB.length == 13
         val field = byId(if (byFormB) "et_form_b" else "et_enrollment_no").firstOrNull()
         if (field == null) return fail("SEARCH FIELD MISSING", if (byFormB) "B-Form field not found" else "No B-Form, and no enrollment search field found")
-        // Clear both search keys so a previous student's value cannot filter this search.
-        for (id in listOf("et_form_b", "et_enrollment_no")) byId(id).firstOrNull()?.let { setText(it, "") }
+        clearIfFilled(if (byFormB) "et_enrollment_no" else "et_form_b")
         if (!setText(field, if (byFormB) s.formB else s.roll)) return fail("READ ERROR", "Search input failed")
         val search = byId("btn_search").firstOrNull() ?: return fail("READ ERROR", "Search button missing")
         click(search)
@@ -1347,7 +1346,7 @@ class Runner(private val svc: HelperService) {
         val wanted = s.nameSis.ifBlank { s.nameForm }
         if (name.isBlank() || (wanted.isNotBlank() && sim(name, wanted) < 0.8) || (byFormB && shownB != s.formB))
             return fail("PROFILE MISMATCH", "Name or B-Form does not match")
-        val father = byId("et_father_gaurdian_name").firstOrNull()?.t().orEmpty()
+        val father = fatherName()
         val className = byId("et_class").firstOrNull()?.t().orEmpty()
         val tab = byId("btn_result").firstOrNull() ?: return fail("READ ERROR", "Result tab not found")
         click(tab)
@@ -1368,6 +1367,17 @@ class Runner(private val svc: HelperService) {
         return org.json.JSONObject().put("status", "READ").put("1st", one).put("2nd", two)
             .put("name", name).put("father", father).put("class", className)
     }
+
+    private fun clearIfFilled(id: String) {
+        byId(id).firstOrNull()?.let { if (!it.isShowingHintText && !it.text.isNullOrBlank()) setText(it, "") }
+    }
+
+    /** The profile may use a different id from the search screen, so accept any father-name field. */
+    private fun fatherName(): String = all().firstOrNull {
+        val id = it.viewIdResourceName.orEmpty().lowercase()
+        id.contains("father") && !id.contains("cnic") && !it.isShowingHintText && !it.text.isNullOrBlank() &&
+            !it.text.toString().trim().startsWith("Father", true)
+    }?.text?.toString()?.trim().orEmpty()
 
     private fun closeVerification(): Boolean {
         repeat(4) {
