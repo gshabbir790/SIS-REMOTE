@@ -227,6 +227,20 @@ class Runner(private val svc: HelperService) {
                 "students" -> if (ensureSearch(readOnly)) return null
                 else -> {
                     if (clearNetworkError()) { Thread.sleep(3000); continue }
+                    // A student's profile or result was left open: go Back (never Submit), then carry on.
+                    val studentOpen = listOf("etTermOneObtain", "etTermTwoObtain", "btn_result", "btn_monthly_test", "monthly_save")
+                        .any { byId(it).isNotEmpty() }
+                    if (readOnly && studentOpen && backs < 6) {
+                        backs++
+                        svc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
+                        Thread.sleep(1200)
+                        val msg = byId("content_text").firstOrNull()?.t().orEmpty()
+                        if (listOf("close the form", "without updating", "without saving", "discard").any { msg.contains(it, true) }) {
+                            byId("confirm_button").firstOrNull()?.let { click(it) }
+                            Thread.sleep(900)
+                        }
+                        continue
+                    }
                     if (readOnly) return "Unrecognized SIS screen; open SIS home or Students and retry"
                     if (backs >= 6) return "Could not reach Students > Search Students. The SIS app may be on a screen that needs you (for example a login)."
                     backs++
