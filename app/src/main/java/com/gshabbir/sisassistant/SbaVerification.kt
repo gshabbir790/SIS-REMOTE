@@ -9,34 +9,22 @@ import org.json.JSONObject
 object SbaVerification {
     private fun prefs(c: Context) = c.getSharedPreferences("sba_verification_v1", Context.MODE_PRIVATE)
     fun key(s: Student) = s.formB.ifBlank { "roll-" + s.roll }
-    /** One student list for both terms. Columns are found by name; marks columns are not needed. */
-    private fun parse(text: String): List<Student> {
-        val rows = Store.parseCsv(text)
-        if (rows.size < 2) return emptyList()
-        val head = rows[0].map { it.replace("\uFEFF", "").trim().lowercase().replace(Regex("[^a-z]"), "") }
-        fun col(vararg names: String) = head.indexOfFirst { it in names }
-        val roll = col("roll", "rollno", "enrollment", "enrollmentno", "enrolment")
-        val formB = col("formb", "bform", "formbno", "bformno")
-        val name = col("nameform", "name", "studentname", "namesis")
-        require(roll >= 0 || formB >= 0) { "CSV needs a form_b or roll (enrollment) column" }
-        require(name >= 0) { "CSV needs a student name column" }
-        val father = col("fatherform", "fathername", "father", "fathersis")
-        val section = col("section", "class")
-        return rows.drop(1).map { r ->
-            fun g(i: Int) = r.getOrElse(i) { "" }.trim()
-            Student(g(roll), g(name), g(father), g(formB).filter { it.isDigit() }, g(section), g(name), g(father), "", emptyMap())
-        }.filter { it.formB.isNotBlank() || it.roll.isNotBlank() }
+    private fun parse(text: String): List<Student> = Table.people(Store.parseCsv(text)).map {
+        Student(it.roll, it.name, it.father, it.formB, it.section, it.name, it.father, "", emptyMap())
     }
 
     private fun file(c: Context) = java.io.File(c.filesDir, "sba_verify_1.csv")
 
     /** Verification has its own file, so importing it never touches the upload lists. */
-    fun importFile(c: Context, text: String): Int {
-        val n = parse(text).size
-        require(n > 0) { "No students in file" }
-        file(c).writeText(text, Charsets.UTF_8)
+    fun importFile(c: Context, bytes: ByteArray): Int {
+        val people = Table.people(Table.read(bytes))
+        require(people.isNotEmpty()) { "No students with a B-Form or Enrollment number" }
+        fun q(s: String) = "\"" + s.replace("\"", "\"\"") + "\""
+        file(c).writeText("roll,name,father,formb,section\n" + people.joinToString("\n") {
+            listOf(it.roll, it.name, it.father, it.formB, it.section).joinToString(",") { x -> q(x) }
+        }, Charsets.UTF_8)
         clear(c)
-        return n
+        return people.size
     }
 
     fun students(c: Context): List<Student> =
@@ -45,6 +33,11 @@ object SbaVerification {
     fun get(c: Context, s: Student): JSONObject? = prefs(c).getString(key(s), null)?.let { JSONObject(it) }
     fun save(c: Context, s: Student, r: JSONObject) { prefs(c).edit().putString(key(s), r.toString()).commit() }
     fun clear(c: Context) { prefs(c).edit().clear().commit() }
+
+    private fun num(d: Double) = if (d % 1.0 == 0.0) d.toLong().toString() else d.toString()
+    private fun pct(got: Double, max: Double) = String.format(java.util.Locale.US, "%.1f%%", got * 100 / max)
+    private fun grand(totals: Map<String, Set<String>>) =
+        num(totals.values.sumOf { it.firstOrNull()?.toDoubleOrNull() ?: 0.0 })
 
     fun export(c: Context): Boolean {
         if (!Access.can(c, Access.P_SAVE_REPORT)) return false
@@ -57,7 +50,8 @@ object SbaVerification {
                     .add(sis.getString(name).substringAfter("|").replace("/", "").trim())
             }
             val rows = mutableListOf(listOf("Roll / Enrollment", "Student", "Father Name", "B-Form", "Class / Section") +
-                totals.map { (name, t) -> "$name (/${t.joinToString()})" } + listOf("Saved subjects", "Status"))
+                totals.map { (name, t) -> "$name (/${t.joinToString()})" } +
+                listOf("Total Obtained (/" + grand(totals) + ")", "Percentage", "Saved subjects", "Status"))
             for (s in all) {
                 val r = get(c, s)
                 val sis = r?.optJSONObject(term)
@@ -70,8 +64,17 @@ object SbaVerification {
                         if (empty == 0) "ALL SAVED" else if (empty == sis.length()) "NOT SAVED" else "PARTLY SAVED"
                     }
                 }
-                rows.add(listOf(s.roll, s.nameForm, s.fatherForm, s.formB, s.section) + cells +
-                    listOf(cells.count { it.isNotBlank() }.toString(), status))
+                fun found(key: String, fallback: String) = fallback.ifBlank { r?.optString(key).orEmpty() }
+                var obtained = 0.0; var max = 0.0
+                if (sis != null) for (name in sis.keys()) {
+                    val (got, total) = sis.getString(name).split("|")
+                    obtained += got.toDoubleOrNull() ?: 0.0
+                    max += total.replace("/", "").trim().toDoubleOrNull() ?: 0.0
+                }
+                val any = cells.any { it.isNotBlank() }
+                rows.add(listOf(s.roll, found("name", s.nameForm), found("father", s.fatherForm), s.formB,
+                    found("class", s.section)) + cells +
+                    listOf(if (any) num(obtained) else "", if (any && max > 0) pct(obtained, max) else "",cells.count { it.isNotBlank() }.toString(), status))
             }
             sheets.add(label to rows)
         }

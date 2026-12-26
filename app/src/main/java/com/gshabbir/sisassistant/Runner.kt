@@ -1176,8 +1176,11 @@ class Runner(private val svc: HelperService) {
         if (!onSearch()) {
             val err = openSisToSearch(readOnly = true); if (err != null || !onSearch()) return fail("READ ERROR", err ?: "Search unavailable")
         }
-        val field = byId("et_form_b").firstOrNull() ?: return fail("READ ERROR", "Search field missing")
-        if (!setText(field, b)) return fail("READ ERROR", "Search input failed")
+        val form = s.optString("form", b)
+        val byForm = form.length == 13
+        for (id in listOf("et_form_b", "et_enrollment_no")) byId(id).firstOrNull()?.let { setText(it, "") }
+        val field = byId(if (byForm) "et_form_b" else "et_enrollment_no").firstOrNull() ?: return fail("READ ERROR", "Search field missing")
+        if (!setText(field, if (byForm) form else s.optString("enrollment"))) return fail("READ ERROR", "Search input failed")
         val search = byId("btn_search").firstOrNull() ?: return fail("READ ERROR", "Search button missing")
         if (!click(search)) return fail("READ ERROR", "Search failed")
         // Search results may omit B-Form or format it with other text. Use the
@@ -1190,7 +1193,8 @@ class Runner(private val svc: HelperService) {
                 val texts = ArrayList<String>(); collectNodeTexts(row, texts)
                 if (texts.any { Verification.key(it) == b && it.any { ch -> ch.isDigit() } }) return row
             }
-            return findRow(s.optString("name"), s.optString("section"), b)
+            return findRow(s.optString("name"), s.optString("section"), form)
+                ?: if (rv.childCount == 1) rv.getChild(0) else null
         }
         val row = waitFor(slowScreenMs) { candidate() }
             ?: return fail("STUDENT NOT FOUND", "No matching search result row; profile not opened")
@@ -1200,10 +1204,13 @@ class Runner(private val svc: HelperService) {
         if (profile == null) return fail("READ ERROR", "Student profile did not open after row click; inspect SIS screen")
         val shownB = Verification.key(byId("et_form_b").firstOrNull()?.t().orEmpty())
         val name = byId("et_student_name").firstOrNull()?.t().orEmpty()
-        if (shownB != b || name.isBlank() || sim(name,s.optString("name")) < 0.8) {
+        val wanted = s.optString("name")
+        if ((byForm && shownB != form) || name.isBlank() || (wanted.isNotBlank() && sim(name, wanted) < 0.8)) {
             closeVerification(); return fail("PROFILE MISMATCH", "Profile B-Form or name could not be verified")
         }
-        r.put("found",true)
+        r.put("found",true).put("name", name)
+            .put("father", byId("et_father_gaurdian_name").firstOrNull()?.t().orEmpty())
+            .put("class", byId("et_class").firstOrNull()?.t().orEmpty())
         live = live?.copy(stage="opening_monthly_test")
         val tab = byId("btn_monthly_test").firstOrNull()
         if (tab == null || !click(tab) || waitFor(slowScreenMs) { if(onMonthly()) true else null } == null) {
@@ -1328,7 +1335,8 @@ class Runner(private val svc: HelperService) {
         if (!setText(field, if (byFormB) s.formB else s.roll)) return fail("READ ERROR", "Search input failed")
         val search = byId("btn_search").firstOrNull() ?: return fail("READ ERROR", "Search button missing")
         click(search)
-        val row = waitFor(slowScreenMs) { findRow(s.nameSis.ifBlank { s.nameForm }, s.section, s.formB) }
+        val row = waitFor(slowScreenMs) { findRow(s.nameSis.ifBlank { s.nameForm }, s.section, s.formB)
+                ?: byId("rv_students").firstOrNull()?.let { if (it.childCount == 1) it.getChild(0) else null } }
             ?: return fail("STUDENT NOT FOUND", "No matching search result")
         click(row)
         waitFor(slowScreenMs) { if (byId("btn_result").isNotEmpty()) true else null }
@@ -1336,8 +1344,11 @@ class Runner(private val svc: HelperService) {
         Thread.sleep(600)
         val name = byId("et_student_name").firstOrNull()?.t().orEmpty()
         val shownB = byId("et_form_b").firstOrNull()?.t().orEmpty().filter { it.isDigit() }
-        if (name.isBlank() || sim(name, s.nameSis.ifBlank { s.nameForm }) < 0.8 || (byFormB && shownB != s.formB))
+        val wanted = s.nameSis.ifBlank { s.nameForm }
+        if (name.isBlank() || (wanted.isNotBlank() && sim(name, wanted) < 0.8) || (byFormB && shownB != s.formB))
             return fail("PROFILE MISMATCH", "Name or B-Form does not match")
+        val father = byId("et_father_gaurdian_name").firstOrNull()?.t().orEmpty()
+        val className = byId("et_class").firstOrNull()?.t().orEmpty()
         val tab = byId("btn_result").firstOrNull() ?: return fail("READ ERROR", "Result tab not found")
         click(tab)
         waitFor(slowScreenMs) { if (byId("etTermOneObtain").any { it.isVisibleToUser }) true else null }
@@ -1355,6 +1366,7 @@ class Runner(private val svc: HelperService) {
         }
         if (one.length() + two.length() == 0 || (one.length() > 0 && two.length() > 0 && one.length() != two.length())) return fail("READ ERROR", "Subject list was not fully read")
         return org.json.JSONObject().put("status", "READ").put("1st", one).put("2nd", two)
+            .put("name", name).put("father", father).put("class", className)
     }
 
     private fun closeVerification(): Boolean {

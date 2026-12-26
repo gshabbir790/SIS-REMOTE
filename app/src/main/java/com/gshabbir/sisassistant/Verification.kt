@@ -16,40 +16,15 @@ object Verification {
         val imported = prefs(c).getString("master", null)
         return if (imported != null) JSONArray(imported) else JSONArray(c.assets.open("monthly_verification_master.json").bufferedReader().use { it.readText() })
     }
-    /** Validate the complete CSV before replacing any local data. */
-    fun parseMaster(csv: String): JSONArray {
-        val text = csv.removePrefix("\uFEFF")
-        val rows = mutableListOf<List<String>>()
-        var row = mutableListOf<String>(); val field = StringBuilder(); var quoted = false; var closed = false; var i = 0
-        fun endField() { row.add(field.toString().trim()); field.setLength(0); closed = false }
-        fun endRow() { endField(); if (row.any { it.isNotBlank() }) rows.add(row); row = mutableListOf() }
-        while (i < text.length) {
-            val ch = text[i]
-            if (quoted) {
-                if (ch == '"') { if (i+1 < text.length && text[i+1] == '"') { field.append('"'); i++ } else { quoted = false; closed = true } }
-                else field.append(ch)
-            } else when (ch) {
-                '"' -> { require(field.isEmpty() && !closed) { "Invalid CSV quote" }; quoted = true }
-                ',' -> endField()
-                '\n', '\r' -> { endRow(); if (ch == '\r' && i+1 < text.length && text[i+1] == '\n') i++ }
-                else -> { require(!closed || ch.isWhitespace()) { "Invalid CSV after quote" }; field.append(ch) }
-            }
-            i++
+    /** Accepts CSV or Excel. "b" identifies the record: the B-Form, else the enrollment number. */
+    fun parseMaster(bytes: ByteArray): JSONArray {
+        val out = JSONArray()
+        for (p in Table.people(Table.read(bytes))) {
+            val form = if (p.formB.length == 13) p.formB else ""
+            out.put(JSONObject().put("section", p.section).put("name", p.name).put("father", p.father)
+                .put("form", form).put("b", form.ifBlank { p.roll }).put("enrollment", p.roll))
         }
-        require(!quoted) { "Unclosed CSV quote" }; if (field.isNotEmpty() || row.isNotEmpty() || closed) endRow()
-        require(rows.size >= 2) { "CSV has no student records" }
-        val headers = rows.first().map { it.lowercase(Locale.ROOT).replace(Regex("[^a-z0-9]"), "") }
-        val required = listOf("section", "studentname", "fathername", "bform", "enrollmentnumber")
-        require(required.all { h -> headers.count { it == h } == 1 }) { "Required headers: Section, Student Name, Father Name, B-Form, Enrollment Number" }
-        val indexes = required.map { headers.indexOf(it) }; val seen = mutableSetOf<String>(); val out = JSONArray()
-        for ((n, r) in rows.drop(1).withIndex()) {
-            require(r.size == headers.size) { "CSV row ${n+2}: wrong column count" }
-            val v = indexes.map { r[it] }; val b = key(v[3])
-            require(v[0].isNotBlank() && v[1].isNotBlank() && v[2].isNotBlank() && v[4].isNotBlank()) { "CSV row ${n+2}: missing identity field" }
-            require(b.length == 13 && v[3].all { it.isDigit() || it == '-' || it.isWhitespace() }) { "CSV row ${n+2}: invalid B-Form" }
-            require(seen.add(b)) { "CSV row ${n+2}: duplicate B-Form" }
-            out.put(JSONObject().put("section",v[0]).put("name",v[1]).put("father",v[2]).put("b",b).put("enrollment",v[4]))
-        }
+        require(out.length() > 0) { "No students with a B-Form or Enrollment number" }
         return out
     }
     fun importMaster(c: Context, master: JSONArray) {
@@ -74,7 +49,7 @@ object Verification {
         }
         val header = mutableListOf("Section", "Student Name", "Father Name", "B-Form", "Enrollment Number")
         subjects.values.forEach { header.add("$it – Obtained Marks"); header.add("$it – Total Marks") }
-        header.addAll(listOf("Verification Status", "Error Details", "Profile Found", "Monthly Test Opened", "Result Read", "Subjects Detected"))
+        header.addAll(listOf("Total Obtained", "Total Marks", "Percentage", "Verification Status", "Error Details", "Profile Found", "Monthly Test Opened", "Result Read", "Subjects Detected"))
         val rows = mutableListOf<List<String>>(header)
         val status = mutableMapOf<String, Int>(); val stats = linkedMapOf<String, IntArray>()
         subjects.keys.forEach { stats[it] = IntArray(5) } // found, marks, missing, obtained, total
@@ -85,10 +60,18 @@ object Verification {
             if (r?.optBoolean("found") == true) found++
             val a = r?.optJSONArray("subjects") ?: JSONArray(); val map = mutableMapOf<String, JSONObject>()
             for (j in 0 until a.length()) { val v = a.getJSONObject(j); map[subjectKey(v.optString("name"))] = v }
-            val line = mutableListOf(s.optString("section"), s.optString("name"), s.optString("father"), s.optString("b"), s.optString("enrollment"))
+            fun pick(k: String, found: String) = s.optString(k).ifBlank { r?.optString(found).orEmpty() }
+            val line = mutableListOf(pick("section", "class"), pick("name", "name"), pick("father", "father"),
+                s.optString("form", s.optString("b")), s.optString("enrollment"))
+            var sum = 0.0; var max = 0.0; var any = false
             for (k in subjects.keys) {
                 val v = map[k]; val obtained = v?.optString("obtained", "") ?: ""; val total = v?.optString("total", "") ?: ""
                 line.add(obtained); line.add(total)
+                if (v != null) {
+                    max += total.toDoubleOrNull() ?: 0.0
+                    obtained.toDoubleOrNull()?.let { sum += it }
+                    if (obtained.isNotBlank()) any = true
+                }
                 if (v != null) {
                     val n = stats.getValue(k); n[0]++
                     if (obtained.isBlank()) n[2]++ else n[1]++
@@ -96,7 +79,9 @@ object Verification {
                     if (o != null && t != null) { n[3] += o; n[4] += t }
                 }
             }
-            line.addAll(listOf(st, r?.optString("error") ?: "", (r?.optBoolean("found") == true).toString(), (r?.optBoolean("opened") == true).toString(), (r?.optBoolean("read") == true).toString(), map.size.toString())); rows.add(line)
+            fun num(d: Double) = if (d % 1.0 == 0.0) d.toLong().toString() else d.toString()
+            line.addAll(listOf(if (any) num(sum) else "", if (max > 0) num(max) else "",
+                if (any && max > 0) String.format(Locale.US, "%.1f%%", sum * 100 / max) else "", st, r?.optString("error") ?: "", (r?.optBoolean("found") == true).toString(), (r?.optBoolean("opened") == true).toString(), (r?.optBoolean("read") == true).toString(), map.size.toString())); rows.add(line)
         }
         val summary = mutableListOf<List<String>>(listOf("Metric", "Value"), listOf("Total students in master list", master.length().toString()), listOf("Students found in SIS", found.toString()), listOf("Students verified", (status["VERIFIED"] ?: 0).toString()), listOf("Students with missing results", (status["NO RESULT FOUND"] ?: 0).toString()), listOf("Partial data", (status["PARTIAL DATA"] ?: 0).toString()), listOf("Students not found", (status["STUDENT NOT FOUND"] ?: 0).toString()), listOf("Students with errors", ((status["READ ERROR"] ?: 0)+(status["PROFILE MISMATCH"] ?: 0)+(status["MONTHLY TEST NOT AVAILABLE"] ?: 0)).toString()), listOf("Unique subjects", subjects.size.toString()), listOf("Final run completion status", completion))
         val sub = mutableListOf<List<String>>(listOf("Subject Name", "Students with marks available", "Students with missing marks", "Total obtained marks", "Total maximum marks", "Average marks"))
@@ -134,7 +119,7 @@ internal object Xlsx {
                 for (i in 0 until width) { val len=rows.maxOfOrNull { it.getOrElse(i){""}.length } ?: 12; xml.append("<col min=\"${i+1}\" max=\"${i+1}\" width=\"${(len+2).coerceIn(14,55)}\" customWidth=\"1\"/>") }
                 xml.append("</cols><sheetData>")
                 rows.forEachIndexed { ri,row -> xml.append("<row r=\"${ri+1}\">"); row.forEachIndexed { ci,v ->
-                    val style=if(ri==0) 1 else if(v=="VERIFIED") 2 else if(v.contains("ERROR") || v.contains("MISMATCH") || v.contains("NOT FOUND") || v=="PARTIAL DATA" || (idx==0 && v.isBlank() && ci>=5 && ci<row.size-6 && row[row.size-6]=="PARTIAL DATA")) 3 else if(ri%2==0) 2 else 0
+                    val style=if(ri==0) 1 else if(v=="VERIFIED") 2 else if(v.contains("ERROR") || v.contains("MISMATCH") || v.contains("NOT FOUND") || v=="PARTIAL DATA" || (idx==0 && v.isBlank() && ci>=5 && ci<row.size-9 && row[row.size-6]=="PARTIAL DATA")) 3 else if(ri%2==0) 2 else 0
                     xml.append("<c r=\"${col(ci)}${ri+1}\" s=\"$style\" t=\"inlineStr\"><is><t xml:space=\"preserve\">${esc(v)}</t></is></c>")
                 }; xml.append("</row>") }
                 xml.append("</sheetData><autoFilter ref=\"A1:${col(width-1)}${rows.size}\"/></worksheet>"); entry("xl/worksheets/sheet${idx+1}.xml",xml.toString())
