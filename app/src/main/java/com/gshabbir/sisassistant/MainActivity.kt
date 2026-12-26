@@ -548,6 +548,7 @@ class MainActivity : Activity() {
     // ---------------------------------------------------------------- Action
     private var actionTerm = 1
     private var actionOverwrite = false
+    private var monthlyOverwrite = false
 
     private fun actionsContent(col: LinearLayout) {
         title(col, "ACTION")
@@ -564,11 +565,15 @@ class MainActivity : Activity() {
             c.addView(Ui.button(this, "Overwrite: " + if (actionOverwrite) "ON" else "OFF", th, false) { actionOverwrite = !actionOverwrite; render(true) })
             runButtons(c, 2, names[actionTerm - 1])
         }
-        fold(col, "amonthly", "Monthly Test") { box -> runButtons(addCard(box), 1, "Monthly Test") }
+        fold(col, "amonthly", "Monthly Test") { box ->
+            val c = addCard(box)
+            c.addView(Ui.button(this, "Overwrite: " + if (monthlyOverwrite) "ON" else "OFF", th, false) { monthlyOverwrite = !monthlyOverwrite; render(true) })
+            runButtons(c, 1, "Monthly Test")
+        }
     }
 
     private fun runButtons(c: LinearLayout, panelTab: Int, label: String) {
-        val overwrite = panelTab == 2 && actionOverwrite
+        val overwrite = if (panelTab == 2) actionOverwrite else monthlyOverwrite
         fun go(dry: Boolean, limit: Int, failedOnly: Boolean) {
             val svc = HelperService.instance
             if (svc == null) { toast("Enable Accessibility first"); return }
@@ -848,7 +853,14 @@ class MainActivity : Activity() {
             sp().edit().putBoolean("done", false).putBoolean("welcomed", false).putBoolean("live_seen", false).putBoolean("local_seen", false).apply()
             render(true)
         })
-        tiles(col, actions)
+        val oneLine = LinearLayout(this)
+        oneLine.orientation = LinearLayout.HORIZONTAL
+        for ((i, t) in actions.withIndex()) {
+            val p = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
+            if (i > 0) p.leftMargin = d(8)
+            oneLine.addView(t, p)
+        }
+        col.addView(oneLine, Ui.lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0, 12, this))
     }
 
     // =========================================================================================

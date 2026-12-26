@@ -425,9 +425,15 @@ class HelperService : AccessibilityService() {
         val stopChip = chip("\u25A0 Stop", 0xFFD64545.toInt()) { runner?.stop("local_stop"); note("Stop requested") }
         stopChip.visibility = View.GONE
         remoteStopChip = stopChip
-        stopRow.addView(stopChip)
+        stopRow.addView(chip("Dump", 0xFF5A6B8C.toInt()) { dump(0) })
+        stopRow.addView(chip("Log", 0xFF5A6B8C.toInt()) { saveFile(Store.readLog(this), "sis_log_", ".txt") })
         rbox.addView(r1)
-        rbox.addView(track, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        val progressRow = LinearLayout(this)
+        progressRow.orientation = LinearLayout.HORIZONTAL
+        progressRow.gravity = Gravity.CENTER_VERTICAL
+        progressRow.addView(track, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        progressRow.addView(stopChip)
+        rbox.addView(progressRow)
         rbox.addView(r2)
         rbox.addView(stopRow)
         remoteBox = rbox
@@ -697,42 +703,32 @@ class HelperService : AccessibilityService() {
     }
 
     private fun updateRemoteBox() {
-        val pr = RemoteAgent.currentProgress()
         val busy = runner?.running == true
-        if (pr != null) {
-            val pct = if (pr.total > 0) pr.processed * 100 / pr.total else 0
-            remoteLine1?.text = pr.label + (if (pr.dry) " \u00B7 DRY RUN" else " \u00B7 LIVE") +
-                (if (pr.paused) " \u00B7 PAUSED" else "") + "   " + pct + "%"
+        val job = runner?.live
+        fun clock(ms: Long) = String.format(java.util.Locale.US, "%d:%02d", ms / 60000, ms / 1000 % 60)
+        if (job != null) {
+            val pct = if (job.total > 0) job.processed * 100 / job.total else 0
+            val elapsed = (if (busy) System.currentTimeMillis() else job.updatedAt) - job.startedAt
+            val left = if (busy && job.processed > 0) clock(elapsed / job.processed * (job.total - job.processed)) else "--"
+            remoteLine1?.text = "${job.processed}/${job.total}  $pct%" + (if (job.dry) " \u00B7 DRY RUN" else "") +
+                (if (job.paused) " \u00B7 PAUSED" else "")
             setBar(pct)
-            remoteLine2?.text = "${pr.processed}/${pr.total} students \u00B7 OK ${pr.ok} \u00B7 Failed ${pr.failed} \u00B7 Skipped ${pr.skipped}" +
-                (if (pr.stage.isNotEmpty()) "\n" + RemoteAgent.stageLabel(pr.stage) else "")
-        } else if (busy) {
-            remoteLine1?.text = "Working\u2026"
+            remoteLine2?.text = "Elapsed ${clock(elapsed)} \u00B7 Left $left"
+        } else {
+            remoteLine1?.text = "Start from the app: Action tab"
             setBar(0)
             remoteLine2?.text = ""
-        } else {
-            remoteLine1?.text = RemoteAgent.idleText()
-            setBar(0)
-            remoteLine2?.text = "Waiting for commands from the dashboard"
         }
         remoteStopChip?.visibility = if (busy) View.VISIBLE else View.GONE
     }
 
-    /** Swaps between the progress-only view (remotely managed) and the full local panel. */
-    private fun applyRemoteMode(remote: Boolean) {
-        if (remote) {
-            tabsBox?.visibility = View.GONE
-            termRow?.visibility = View.GONE
-            actionBox?.visibility = View.GONE
-            remoteBox?.visibility = View.VISIBLE
-            updateRemoteBox()
-            remoteShown = true
-        } else if (remoteShown) {
-            remoteShown = false
-            tabsBox?.visibility = View.VISIBLE
-            remoteBox?.visibility = View.GONE
-            refreshUi()
-        }
+    /** The panel only shows progress; all commands are in the app's Action tab. */
+    private fun applyRemoteMode() {
+        tabsBox?.visibility = View.GONE
+        termRow?.visibility = View.GONE
+        actionBox?.visibility = View.GONE
+        remoteBox?.visibility = View.VISIBLE
+        updateRemoteBox()
     }
 
     private fun updateStatus() {
@@ -750,21 +746,11 @@ class HelperService : AccessibilityService() {
             return
         }
         val remote = remoteMode()
-        val t: String
-        if (remote) {
-            t = "SIS Assistant \u00B7 Remote"
-        } else if (tab == 0) {
-            t = "SIS Assistant"
-        } else if (tab == 2 && term == 0) {
-            t = "SBA  (choose a term)"
-        } else {
-            val ok = Store.okCount(this)
-            val fail = Store.failCount(this)
-            val label = if (tab == 1) "Monthly Test" else "SBA \u00B7 " + termName(term)
-            t = "$label  $ok/${Store.total(this)} OK" + (if (fail > 0) "  \u2022 $fail FAIL" else "")
-        }
+        val job = runner?.live
+        val t = if (job == null) "SIS Assistant" + (if (remote) " \u00B7 Remote" else "")
+            else "${job.label}  ${job.ok}/${job.total} OK" + (if (job.failed > 0) "  \u2022 ${job.failed} FAIL" else "")
         statusView?.text = t
-        applyRemoteMode(remote)
+        applyRemoteMode()
         val nv = noteView ?: return
         if (noteText.isNotEmpty()) {
             nv.text = noteText

@@ -561,6 +561,11 @@ class Runner(private val svc: HelperService) {
                 val unchanged = if (isAbsent) cur == "A" else (cur == "P" && (r.marks?.t() ?: "") == v)
                 if (!unchanged) return "FAIL: ${r.name} already has a value and Overwrite is OFF"
             }
+            // Overwrite OFF: keep an existing different value and carry on with the other subjects.
+            if (prior && !overwrite && !strictNoOverwrite) {
+                val same0 = if (v.equals("A", ignoreCase = true)) cur == "A" else cur == "P" && (r.marks?.t() ?: "") == v
+                if (!same0) { same++; detail.append("${r.name}: $before (preserved; file $v); "); continue }
+            }
             svc.note("${s.roll} $expName\n${r.name}: $v")
             if (v.equals("A", ignoreCase = true)) {
                 if (cur == "A") {
