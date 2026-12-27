@@ -39,7 +39,7 @@ object Verification {
         check(prefs(c).edit().putString("records", r.toString()).commit()) { "Could not save verification progress" }
     }
     fun clear(c: Context) { prefs(c).edit().remove("records").commit() }
-    fun export(c: Context, completion: String): Boolean {
+    fun export(c: Context, completion: String, out: java.io.OutputStream? = null): Boolean {
         if (!Access.can(c, Access.P_SAVE_REPORT)) return false
         val master = master(c); val records = records(c)
         val subjects = linkedMapOf<String, String>()
@@ -99,6 +99,7 @@ object Verification {
             val n = stats.getValue(k); sub.add(listOf(name, n[1].toString(), n[2].toString(), if(n[4]>0) n[3].toString() else "", if(n[4]>0) n[4].toString() else "", if(n[1]>0 && n[4]>0) String.format(Locale.US, "%.2f", n[3].toDouble()/n[1]) else "")); catalog.add(listOf(name,n[0].toString()))
         }
         return try {
+            if (out != null) { Xlsx.write(out, listOf("SIS Monthly Test Verification" to rows, "Subject Summary" to sub, "Verification Summary" to summary, "Subject Catalog" to catalog)); return true }
             val v = ContentValues().apply { put(MediaStore.Downloads.DISPLAY_NAME, "SIS_Monthly_Verification_${Exporter.stamp()}.xlsx"); put(MediaStore.Downloads.MIME_TYPE,"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"); put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS+"/SISHelper") }
             val uri = c.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI,v) ?: return false
             try { c.contentResolver.openOutputStream(uri)?.use { Xlsx.write(it, listOf("SIS Monthly Test Verification" to rows, "Subject Summary" to sub, "Verification Summary" to summary, "Subject Catalog" to catalog)) } ?: error("Cannot open report") } catch(e: Exception) { c.contentResolver.delete(uri,null,null); throw e }

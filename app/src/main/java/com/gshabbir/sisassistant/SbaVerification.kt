@@ -39,7 +39,7 @@ object SbaVerification {
     private fun grand(totals: Map<String, Set<String>>) =
         num(totals.values.sumOf { it.firstOrNull()?.toDoubleOrNull() ?: 0.0 })
 
-    fun export(c: Context): Boolean {
+    fun export(c: Context, out: java.io.OutputStream? = null): Boolean {
         if (!Access.can(c, Access.P_SAVE_REPORT)) return false
         val all = students(c)
         val sheets = mutableListOf<Pair<String, List<List<String>>>>()
@@ -79,6 +79,7 @@ object SbaVerification {
             sheets.add(label to rows)
         }
         return try {
+            if (out != null) { Xlsx.write(out, sheets); return true }
             val v = ContentValues().apply {
                 put(MediaStore.Downloads.DISPLAY_NAME, "SIS_SBA_Verification_${Exporter.stamp()}.xlsx")
                 put(MediaStore.Downloads.MIME_TYPE, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")

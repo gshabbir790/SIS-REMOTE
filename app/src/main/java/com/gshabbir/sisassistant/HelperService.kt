@@ -288,8 +288,8 @@ class HelperService : AccessibilityService() {
         val slp = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         slp.rightMargin = dp(8)
         header.addView(status, slp)
-        header.addView(chip("Dump", 0xFF5A6B8C.toInt()) { dump(0) })
-        header.addView(chip("Log", 0xFF5A6B8C.toInt()) { saveFile(Store.readLog(this), "sis_log_", ".txt") })
+        header.addView(debugChip(chip("Dump", 0xFF5A6B8C.toInt()) { dump(0) }))
+        header.addView(debugChip(chip("Log", 0xFF5A6B8C.toInt()) { saveFile(Store.readLog(this), "sis_log_", ".txt") }))
         for (b in listOf(chip("\u2013", 0xFF4A5568.toInt()) { minimize() }, chip("\u2715", 0xFF8A3030.toInt()) { closeAll() })) {
             b.textSize = 18f
             b.setPadding(0, 0, 0, 0)
@@ -341,8 +341,8 @@ class HelperService : AccessibilityService() {
         addWeightedChip(row1, chip("\u25B6 5", 0xFF2D7DD2.toInt()) { doRun(5, false, "first 5") })
         addWeightedChip(row1, chip("\u25B6 All", 0xFF2E9E5B.toInt()) { doRun(0, false, "all students") })
         addWeightedChip(row1, chip("\u25A0 Stop", 0xFFD64545.toInt()) { runner?.stop("local_stop"); note("Stop requested") })
-        addWeightedChip(row1, chip("Dump", 0xFF5A6B8C.toInt()) { dump(0) })
-        addWeightedChip(row1, chip("Log", 0xFF5A6B8C.toInt()) { saveFile(Store.readLog(this), "sis_log_", ".txt") })
+        addWeightedChip(row1, debugChip(chip("Dump", 0xFF5A6B8C.toInt()) { dump(0) }))
+        addWeightedChip(row1, debugChip(chip("Log", 0xFF5A6B8C.toInt()) { saveFile(Store.readLog(this), "sis_log_", ".txt") }))
         val row2 = LinearLayout(this)
         row2.orientation = LinearLayout.HORIZONTAL
         row2.setPadding(0, dp(5), 0, 0)
@@ -505,7 +505,11 @@ class HelperService : AccessibilityService() {
         refreshUi()
     }
 
+    private val debugChips = ArrayList<View>()
+    private fun debugChip(v: TextView): TextView { debugChips.add(v); return v }
+
     private fun refreshUi() {
+        debugChips.forEach { it.visibility = if (remoteMode()) View.GONE else View.VISIBLE }
         val on = 0xFF2563EB.toInt()
         val off = 0xFF3B4A66.toInt()
         setChipColor(tabMonthly, if (tab == 1) on else off)
@@ -729,7 +733,7 @@ class HelperService : AccessibilityService() {
             setBar(pct)
             remoteLine2?.text = "\u23F1 ${clock(elapsed)} \u00B7 Left $left"
         } else {
-            remoteLine1?.text = "Start from the app: Action tab"
+            remoteLine1?.text = "Remotely controlled \u00B7 Waiting for admin"
             setBar(0)
             remoteLine2?.text = ""
         }

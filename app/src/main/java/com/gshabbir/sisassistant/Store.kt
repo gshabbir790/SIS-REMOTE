@@ -70,10 +70,10 @@ object Store {
     // Separate reference: importing it must never replace the First Term roster.
     fun importSbaSecond(c: Context, text: String): Int {
         if (!Access.can(c, Access.P_IMPORT_SBA)) throw SecurityException("SBA import not allowed")
-        val rows = parseCsv(text)
+        val rows = Columns.normalize(parseCsv(text))
         require(rows.size > 1 && rows[0].take(8).map { it.trim() } ==
             listOf("roll", "name_form", "father_form", "form_b", "section", "name_sis", "father_sis", "group")) { "Invalid SBA CSV header" }
-        File(c.filesDir, "sba_second.csv").writeText(text, Charsets.UTF_8)
+        File(c.filesDir, "sba_second.csv").writeText(Columns.toCsv(rows), Charsets.UTF_8)
         return rows.size - 1
     }
 
@@ -156,7 +156,7 @@ object Store {
         if (!Access.can(c, if (sba) Access.P_IMPORT_SBA else Access.P_IMPORT_MONTHLY))
             throw SecurityException("CSV import is not allowed on this tablet (disabled by the administrator or the device is not authorized)")
         val sc = if (sba) "sba0" else ""
-        csvFile(c, sc).writeText(text, Charsets.UTF_8)
+        csvFile(c, sc).writeText(Columns.toCsv(Columns.normalize(parseCsv(text))), Charsets.UTF_8)
         val old = scope
         scope = sc
         val n = load(c).size

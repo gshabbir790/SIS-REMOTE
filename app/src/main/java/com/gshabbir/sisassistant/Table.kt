@@ -60,7 +60,7 @@ object Table {
     fun people(rows: List<List<String>>): List<Person> {
         fun norm(s: String) = s.lowercase().replace(Regex("[^a-z]"), "")
         val names = listOf(
-            listOf("enrollmentnumber", "enrollmentno", "enrollment", "enrolment", "enrolmentno", "rollenrollment", "rollno", "roll"),
+            listOf("enrl", "enrollmentnumber", "enrollmentno", "enrollment", "enrolment", "enrolmentno", "rollenrollment", "rollno", "roll"),
             listOf("formb", "bform", "formbno", "bformno", "bformnumber", "formbnumber"),
             listOf("studentname", "nameform", "name", "student", "namesis"),
             listOf("fathername", "fatherform", "father", "fathersis"),

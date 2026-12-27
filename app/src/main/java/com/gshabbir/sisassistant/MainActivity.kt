@@ -279,6 +279,7 @@ class MainActivity : Activity() {
     // =========================================================================================
 
     private fun buildApp() {
+        if (tab == "verify" && !Access.can(this, Access.P_LOCAL_PANEL)) tab = "home"
         val keep = if (builtTab == tab) (scroll?.scrollY ?: 0) else 0
         builtTab = tab
         val root = LinearLayout(this)
@@ -361,6 +362,7 @@ class MainActivity : Activity() {
             Triple("actions", "Action", "play"), Triple("verify", "Verification", "check"), Triple("reports", "Reports", "report"), Triple("settings", "Settings", "gear")
         )
         for ((k, label, icon) in items) {
+            if (k == "verify" && !Access.can(this, Access.P_LOCAL_PANEL)) continue
             val sel = tab == k
             val item = LinearLayout(this)
             item.orientation = LinearLayout.VERTICAL
@@ -810,17 +812,22 @@ class MainActivity : Activity() {
             }
         })
         setup.add(tile("person", "Accessibility", if (HelperService.instance != null) "Enabled" else "Tap to enable", th.pri) { openAccessibility() })
-        title(col, "SETUP")
-        tiles(col, setup)
-
         val dev = ArrayList<LinearLayout>()
+        if (setup.size == 1) dev.add(setup[0]) else { title(col, "SETUP"); tiles(col, setup) }
         dev.add(tile("shield", "Access status", "Check with the server", th.pri) {
             toast("Checking\u2026")
             RemoteAgent.checkNow { m -> runOnUiThread { toast(m); render(true) } }
         })
         if (Access.can(this, Access.P_RESET)) dev.add(tile("reset", "Reset progress", "Clear saved results", th.bad) { resetFlow() })
         title(col, "DEVICE MANAGEMENT")
-        tiles(col, dev)
+        val devRow = LinearLayout(this)
+        dev.forEachIndexed { i, t ->
+            t.setPadding(d(10), d(12), d(10), d(12))
+            val p = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
+            if (i > 0) p.leftMargin = d(8)
+            devRow.addView(t, p)
+        }
+        col.addView(devRow, Ui.lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0, 12, this))
 
         title(col, "THIS DEVICE")
         val dc = addCard(col)
@@ -941,7 +948,8 @@ class MainActivity : Activity() {
         }
         if (requestCode == 1 && resultCode == RESULT_OK && uri != null) {
             try {
-                val text = contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
+                val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: error("Cannot read file")
+                val text = Columns.toCsv(Table.read(bytes))   // CSV or Excel
                 val n = Store.importCsv(this, text, pickingSba)   // refuses when the administrator disabled it
                 toast("$n students imported for " + (if (pickingSba) "SBA" else "Monthly Test"))
             } catch (e: SecurityException) {
