@@ -22,3 +22,7 @@
 -keep class * extends android.content.BroadcastReceiver {
     *;
 }
+
+-keep class com.tom_roush.** { *; }
+-dontwarn com.tom_roush.**
+-dontwarn com.gemalto.jp2.**
