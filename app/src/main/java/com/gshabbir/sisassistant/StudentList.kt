@@ -81,7 +81,7 @@ object StudentList {
             var waits = 0
             var steps = 0
             while (idle < 5 && steps++ < 500) {
-                val bytes = pdf.poll(1200, java.util.concurrent.TimeUnit.MILLISECONDS)
+                val bytes = pdf.poll(200, java.util.concurrent.TimeUnit.MILLISECONDS)
                 if (bytes != null) {
                     // Hidden route: the PDF came straight to this app, nothing is on screen.
                     com.tom_roush.pdfbox.android.PDFBoxResourceLoader.init(s.applicationContext)
@@ -93,14 +93,8 @@ object StudentList {
                     break
                 }
                 val all = nodes(s).filter { it.packageName != s.packageName }
-                // Android's "open with" sheet: pick this app, once.
-                val me = all.firstOrNull { it.text?.toString() == "SIS list reader" }
-                if (me != null) {
-                    click(me)
-                    Thread.sleep(700)
-                    nodes(s).firstOrNull { it.viewIdResourceName == "android:id/button_once" }?.let { click(it) }
-                    continue
-                }
+                // Android's "open with" chooser: dismiss it at once so nothing lingers on screen.
+                all.firstOrNull { it.viewIdResourceName == "android:id/button_once" }?.let { click(it); continue }
                 // Fallback: another viewer is the default, so read it from the screen.
                 val before = rows.size
                 var visible = false
