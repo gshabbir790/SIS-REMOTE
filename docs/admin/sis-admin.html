@@ -171,7 +171,7 @@ main nav#nav>section{grid-column:1/-1;min-width:0}
 <div class="scroll"><table class="rt"><thead><tr><th></th><th>Job</th><th>School</th><th>Device</th><th>Scope</th><th>Mode</th><th>Status</th><th>Result</th><th>Started</th><th></th></tr></thead><tbody id="hRows"></tbody></table></div>
 <p class="muted">Running or paused jobs cannot be deleted: stop them first. Deleting a job removes its record, activity feed and command; an audit note is kept.</p></div></section>
 
-<section id="s-results" class="hide"><h2 class="pt">Student results</h2><div class="card"><h3>Verification</h3><div id="verBox" class="muted">No verification data yet.</div></div><div class="card">
+<section id="s-results" class="hide"><h2 class="pt">Student results</h2><div class="card"><h3>Student list (CSV)</h3><div class="row"><select id="listDev"></select><button id="listGet">Get from tablet</button><button id="listDl" class="ghost hide">Download CSV</button><button id="listDel" class="ghost hide">Delete from server</button></div><p id="listState" class="muted"></p></div><div class="card"><h3>Verification</h3><div id="verBox" class="muted">No verification data yet.</div></div><div class="card">
 <div class="row"><select id="rsRun" aria-label="Job"></select><select id="rsFilter" aria-label="Outcome"><option value="">All outcomes</option><option value="student_ok">Successful</option><option value="student_same">Already entered</option><option value="student_failed">Failed</option><option value="student_skipped">Skipped</option></select><input id="rsSearch" placeholder="CSV row number" inputmode="numeric"></div>
 <div class="summary" id="rsSummary" style="margin-top:10px"></div>
 <div class="scroll"><table class="rt"><thead><tr><th>CSV row</th><th>Outcome</th><th>Reason</th><th>Time</th></tr></thead><tbody id="rsRows"></tbody></table></div>
@@ -276,6 +276,15 @@ function subscribe(){
  on(collection(db,'sis_verification'),s=>{const v=s.docs.map(d=>d.data());
  $('verBox').innerHTML=v.map((x,i)=>`<p><b>${x.kind==='sba'?'SBA':'Monthly Test'}</b> (${esc(x.deviceId)}): ${Number(x.done)}/${Number(x.total)} ${x.done>=x.total?'Completed':'In progress'} ${x.file?`<button data-v="${i}">Download .xlsx</button>`:''}</p>`).join('')||'No verification data yet.';
  $('verBox').querySelectorAll('[data-v]').forEach(b=>b.onclick=()=>{const x=v[b.dataset.v],a=document.createElement('a');a.href=URL.createObjectURL(new Blob([x.file.toUint8Array()]));a.download=`SIS_${x.kind}_verification_${x.deviceId}.xlsx`;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)})},'verification');
+ let lists={};
+ const showList=()=>{const sel=$('listDev'),cur=sel.value;sel.innerHTML=devices.map(d=>`<option value="${esc(d.id)}">${esc(d.id)}</option>`).join('');if(devices.some(d=>d.id===cur))sel.value=cur;
+  const x=lists[sel.value]||{};$('listState').textContent=(x.status||'Not requested yet')+(x.csv?` · ${x.count} students, ${x.missing} missing`:'');$('listDl').classList.toggle('hide',!x.csv);$('listDel').classList.toggle('hide',!x.csv)};
+ on(collection(db,'sis_student_lists'),s=>{lists=Object.fromEntries(s.docs.map(d=>[d.id,d.data()]));showList()},'lists');
+ on(collection(db,'sis_devices'),()=>setTimeout(showList),'listDevices');
+ $('listDev').onchange=showList;
+ $('listGet').onclick=()=>setDoc(doc(db,'sis_student_lists',$('listDev').value),{requestedAt:Date.now(),status:'Waiting for the tablet'}).catch(e=>notice(e.code));
+ $('listDel').onclick=()=>deleteDoc(doc(db,'sis_student_lists',$('listDev').value)).catch(e=>notice(e.code));
+ $('listDl').onclick=()=>{const id=$('listDev').value,a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['\ufeff'+lists[id].csv],{type:'text/csv'}));a.download=`students_${id}.csv`;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)};
  on(doc(db,'sis_config','app'),s=>{config=s.data()||{};$('licenseRequired').checked=config.licenseRequired===true},'config');
 }
 function sweep(){for(const c of commands){if(c.status==='queued'&&ms(c.expiresAt)&&ms(c.expiresAt)<Date.now()-3000&&!sweepTried.has(c.id)){sweepTried.add(c.id);updateDoc(doc(db,'sis_commands',c.id),{status:'expired',updatedAt:serverTimestamp(),completedAt:serverTimestamp(),errorMessage:'Expired before the tablet accepted it'}).catch(()=>{})}}}
@@ -459,7 +468,7 @@ $('csvFile').onchange=async()=>{
  csvText='';csvMeta=null;const f=$('csvFile').files[0];
  if(f){try{
    const t=(await f.text()).replace(/^\uFEFF/,'');const st=csvStats(t);
-   const bytes=new Blob([t]).size;const why=t.length>CSV_MAX?'File is too large (max 250,000 characters).':st.students<1?'No student rows found.':st.students>3000?'Too many rows.':st.cols<8?'Needs at least 8 columns (roll, name, father, Form-B, section, ...).':'';
+   const bytes=new Blob([t]).size;const why=t.length>CSV_MAX?'File is too large (max 250,000 characters).':st.students<1?'No student rows found.':st.students>3000?'Too many rows.':st.cols<2?'Needs a header row with a B-Form column.':'';
    csvMeta={name:f.name,students:st.students,cols:st.cols,bytes,why};if(!why)csvText=t}
   catch(e){csvMeta={name:f.name,students:0,cols:0,bytes:0,why:'Could not read the file.'}}}
  dirty()};
