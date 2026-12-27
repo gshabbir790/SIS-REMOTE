@@ -428,6 +428,14 @@ service cloud.firestore {
     // Student CSV text passes through Firestore only until the target tablet imports it.
     // The tablet's finishing write (imported / failed / rejected) MUST blank `content`, so the
     // student data no longer exists on the server afterwards; only a small receipt remains.
+    match /sis_verification/{id} {
+      allow read, delete: if isAdmin();
+      allow create, update: if request.auth != null
+        && request.resource.data.ownerUid == request.auth.uid
+        && id == request.resource.data.deviceId + '_' + request.resource.data.kind
+        && get(/databases/$(database)/documents/sis_devices/$(request.resource.data.deviceId)).data.ownerUid == request.auth.uid;
+    }
+
     match /sis_csv_transfers/{transferId} {
       allow get, list: if isAdmin() || (signedIn() && resource.data.targetUid == request.auth.uid);
       allow create: if csvCreateOk(transferId);
