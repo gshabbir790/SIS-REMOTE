@@ -94,7 +94,8 @@ object StudentList {
                 }
                 val all = nodes(s).filter { it.packageName != s.packageName }
                 // Android's "open with" chooser: dismiss it at once so nothing lingers on screen.
-                all.firstOrNull { it.viewIdResourceName == "android:id/button_once" }?.let { click(it); continue }
+                val once = all.firstOrNull { it.viewIdResourceName == "android:id/button_once" }
+                if (once != null) { click(once); continue }
                 // Fallback: another viewer is the default, so read it from the screen.
                 val before = rows.size
                 var visible = false
