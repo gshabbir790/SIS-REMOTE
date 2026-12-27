@@ -48,20 +48,11 @@ object StudentList {
         error("Could not reach the Students screen in SIS")
     }
 
-    fun fetch(s: AccessibilityService): Result {
-        openList(s)
-        val rows = sortedMapOf<Int, List<String>>()
+    /** Adds every student row found in these lines; returns the list title if present. */
+    private fun parse(text: String, rows: MutableMap<Int, List<String>>): String {
         var title = ""
-        var idle = 0
-        var waits = 0
-        var steps = 0
-        while (idle < 5 && steps++ < 500) {
-            Thread.sleep(1200)
-            val all = nodes(s)
-            val before = rows.size
-            for (n in all) {
-              val lines = (n.contentDescription?.toString() ?: "").lines().map { it.trim() }
-              for ((i, line) in lines.withIndex()) {
+        val lines = text.lines().map { it.trim() }
+        for ((i, line) in lines.withIndex()) {
                 // A long name wraps onto a second line: join it before parsing.
                 var t = line
                 if (Regex("""^\d+ \d+ """).containsMatchIn(t) && !row.matches(t)) t = t + " " + (lines.getOrNull(i + 1) ?: "")
@@ -70,20 +61,66 @@ object StudentList {
                 val g = m.groupValues
                 val id = withId.find(g[8])
                 val other = if (id == null) noId.find(g[8]) else null
+                val cls = id?.groupValues?.get(3) ?: other?.groupValues?.get(2) ?: ""
                 val father = id?.groupValues?.get(1) ?: other?.groupValues?.get(1) ?: g[8]
                                 val b = id?.groupValues?.get(2)?.filter { it.isDigit() } ?: ""
                 val formB = if (b.length == 13) b.substring(0, 5) + "-" + b.substring(5, 12) + "-" + b.substring(12) else ""
-                rows[g[1].toInt()] = listOf(g[2], g[3], father, formB)
-              }
+                rows[g[1].toInt()] = listOf(g[2], g[3], father, formB, cls)
+        }
+        return title
+    }
+
+    fun fetch(s: AccessibilityService): Result {
+        val rows = sortedMapOf<Int, List<String>>()
+        var title = ""
+        val pdf = java.util.concurrent.LinkedBlockingQueue<ByteArray>()
+        PdfReceiverActivity.waiting = pdf
+        try {
+            openList(s)
+            var idle = 0
+            var waits = 0
+            var steps = 0
+            while (idle < 5 && steps++ < 500) {
+                val bytes = pdf.poll(1200, java.util.concurrent.TimeUnit.MILLISECONDS)
+                if (bytes != null) {
+                    // Hidden route: the PDF came straight to this app, nothing is on screen.
+                    com.tom_roush.pdfbox.android.PDFBoxResourceLoader.init(s.applicationContext)
+                    com.tom_roush.pdfbox.pdmodel.PDDocument.load(bytes).use { doc ->
+                        val stripper = com.tom_roush.pdfbox.text.PDFTextStripper()
+                        stripper.sortByPosition = true
+                        title = parse(stripper.getText(doc), rows)
+                    }
+                    break
+                }
+                val all = nodes(s).filter { it.packageName != s.packageName }
+                // Android's "open with" sheet: pick this app, once.
+                val me = all.firstOrNull { it.text?.toString() == "SIS list reader" }
+                if (me != null) {
+                    click(me)
+                    Thread.sleep(700)
+                    nodes(s).firstOrNull { it.viewIdResourceName == "android:id/button_once" }?.let { click(it) }
+                    continue
+                }
+                // Fallback: another viewer is the default, so read it from the screen.
+                val before = rows.size
+                var visible = false
+                for (n in all) {
+                    val found = parse(n.contentDescription?.toString() ?: "", rows)
+                    if (found.isNotEmpty()) title = found
+                    if (n.contentDescription?.contains("ENRL") == true || found.isNotEmpty()) visible = true
+                }
+                if (title.isEmpty()) { if (++waits > 60) error("The student PDF did not open"); continue }
+                if (!visible) error("The PDF was closed before the list was complete. Send the request again.")
+                idle = if (rows.size == before) idle + 1 else 0
+                all.firstOrNull { it.packageName != SIS && it.isScrollable }
+                    ?.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
             }
-            if (title.isEmpty()) { if (++waits > 60) error("The student PDF did not open"); continue }
-            idle = if (rows.size == before) idle + 1 else 0
-            all.firstOrNull { it.packageName != SIS && it.isScrollable }
-                ?.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
+        } finally {
+            PdfReceiverActivity.waiting = null
         }
         if (rows.isEmpty()) error("No student rows could be read")
         fun q(v: String) = "\"" + v.replace("\"", "\"\"") + "\""
-        val head = listOf("Enrl", "Name", "Father", "Bform")
+        val head = listOf("Enrl", "Name", "Father", "Bform", "Class")
         val csv = (listOf(head) + rows.values).joinToString("\r\n") { r -> r.joinToString(",") { q(it) } }
         return Result(csv, rows.size, rows.lastKey() - rows.size, title)
     }
