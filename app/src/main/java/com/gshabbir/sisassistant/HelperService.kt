@@ -740,13 +740,21 @@ class HelperService : AccessibilityService() {
         remoteStopChip?.visibility = if (busy) View.VISIBLE else View.GONE
     }
 
-    /** The panel only shows progress; all commands are in the app's Action tab. */
-    private fun applyRemoteMode() {
-        tabsBox?.visibility = View.GONE
-        termRow?.visibility = View.GONE
-        actionBox?.visibility = View.GONE
-        remoteBox?.visibility = View.VISIBLE
-        updateRemoteBox()
+    /** Remote: the panel only shows progress; all commands are in the app's Action tab.
+     *  Local: restore the tabs/term/action controls that refreshUi() last set up. */
+    private fun applyMode(remote: Boolean) {
+        if (remote) {
+            tabsBox?.visibility = View.GONE
+            termRow?.visibility = View.GONE
+            actionBox?.visibility = View.GONE
+            remoteBox?.visibility = View.VISIBLE
+            updateRemoteBox()
+        } else {
+            remoteBox?.visibility = View.GONE
+            tabsBox?.visibility = View.VISIBLE
+            termRow?.visibility = if (tab == 2) View.VISIBLE else View.GONE
+            actionBox?.visibility = if (tab != 0) View.VISIBLE else View.GONE
+        }
     }
 
     private fun updateStatus() {
@@ -768,7 +776,7 @@ class HelperService : AccessibilityService() {
         val t = if (job == null) "SIS Assistant" + (if (remote) " \u00B7 Remote" else "")
             else "${job.label} \u00B7 ${job.ok} OK" + (if (job.failed > 0) "  \u2022 ${job.failed} FAIL" else "")
         statusView?.text = t
-        applyRemoteMode()
+        applyMode(remote)
         val nv = noteView ?: return
         if (noteText.isNotEmpty()) {
             nv.text = noteText
