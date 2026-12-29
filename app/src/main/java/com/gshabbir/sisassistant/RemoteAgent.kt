@@ -171,71 +171,6 @@ object RemoteAgent {
         }
     }
 
-    private val sentVerification = HashMap<String, String>()
-
-    /** Sends verification progress and the same .xlsx the tablet saves, whenever the count changes. */
-    private fun uploadVerification() {
-        val st = device ?: return
-        if (!st.boundToThisUid || !st.approved) return
-        for (kind in listOf("monthly", "sba")) try {
-            val total: Int
-            val done: Int
-            if (kind == "monthly") {
-                total = Verification.master(app).length()
-                done = Verification.records(app).length()
-            } else {
-                val list = SbaVerification.students(app)
-                total = list.size
-                done = list.count { SbaVerification.get(app, it)?.optString("status") == "READ" }
-            }
-            val sig = "${st.schoolId}/$done/$total"
-            if (total == 0 || sentVerification[kind] == sig) continue
-            val buf = java.io.ByteArrayOutputStream()
-            val ok = if (done == 0) false else if (kind == "monthly")
-                Verification.export(app, if (done >= total) "completed" else "partial", buf)
-            else SbaVerification.export(app, buf)
-            val m = hashMapOf<String, Any>("ownerUid" to uid, "deviceId" to deviceId, "schoolId" to st.schoolId,
-                "kind" to kind, "done" to done, "total" to total, "updatedAt" to FieldValue.serverTimestamp())
-            if (ok && buf.size() < 900_000) m["file"] = com.google.firebase.firestore.Blob.fromBytes(buf.toByteArray())
-            sentVerification[kind] = sig
-            db().collection("sis_verification").document(deviceId + "_" + kind).set(m)
-                .addOnFailureListener { sentVerification.remove(kind) }
-        } catch (e: Exception) { recordError("Verification upload: " + e.javaClass.simpleName) }
-    }
-
-    private var listListener: com.google.firebase.firestore.ListenerRegistration? = null
-    private var listBusy = false
-
-    /** The dashboard writes requestedAt; this tablet answers once with the CSV. */
-    private fun watchListRequest() {
-        if (listListener != null || device?.boundToThisUid != true) return
-        val ref = db().collection("sis_student_lists").document(deviceId)
-        listListener = ref.addSnapshotListener { snap, err ->
-            if (err != null) { listListener?.remove(); listListener = null; return@addSnapshotListener }
-            val st = device ?: return@addSnapshotListener
-            val asked = snap?.getLong("requestedAt") ?: return@addSnapshotListener
-            if (listBusy || asked == snap.getLong("doneRequest") || System.currentTimeMillis() - asked > 600_000L) return@addSnapshotListener
-            fun reply(status: String, extra: Map<String, Any> = emptyMap()) {
-                ref.set(hashMapOf<String, Any>("ownerUid" to uid, "status" to status, "doneRequest" to asked) + extra,
-                    com.google.firebase.firestore.SetOptions.merge())
-            }
-            val svc = HelperService.instance
-            if (!st.boundToThisUid || !st.approved || !Access.isActive(app)) return@addSnapshotListener
-            if (svc == null) { reply("Accessibility is OFF on the tablet"); return@addSnapshotListener }
-            if (active != null || svc.isRunnerBusy()) { reply("Tablet is busy with a job"); return@addSnapshotListener }
-            listBusy = true
-            ref.set(hashMapOf("status" to "Reading list on the tablet"), com.google.firebase.firestore.SetOptions.merge())
-            Thread {
-                try {
-                    val r = StudentList.fetch(svc)
-                    reply("ready", mapOf("csv" to r.csv, "count" to r.count, "missing" to r.missing, "title" to r.title))
-                } catch (e: Exception) {
-                    reply("Failed: " + (e.message ?: e.javaClass.simpleName))
-                } finally { listBusy = false }
-            }.start()
-        }
-    }
-
     private fun onTick() {
         Access.evaluate(app)   // lease expiry is time-based: notice it even when offline
         enforceNow()
@@ -244,8 +179,6 @@ object RemoteAgent {
         if (device?.boundToThisUid == true && cmdListener == null) attachCommandListener()
         if (device?.boundToThisUid == true && csvListener == null) attachTransferListener()
         writeHeartbeat()
-        uploadVerification()
-        watchListRequest()
         active?.touch()
         rescanQueued()
     }
@@ -417,7 +350,7 @@ object RemoteAgent {
         val rows = Store.parseCsv(text)
         if (rows.size < 2) return "The CSV has no student rows"
         if (rows.size > 3001) return "The CSV has too many rows"
-        try { Columns.normalize(rows) } catch (e: IllegalArgumentException) { return e.message }
+        if (rows[0].size < 8) return "The CSV needs at least 8 columns (roll, name, father, Form-B, section, ...)"
         return null
     }
 
@@ -523,7 +456,7 @@ object RemoteAgent {
         }
         // A job command that was already waiting when this process attached is not run after a
         // restart or reconnect: the administrator must send it again.
-        if (initial && (type == "START" || type == "DRY_RUN")) {
+        if (initial && (type == "START" || type == "DRY_RUN" || type.startsWith("VERIFY"))) {
             claim(id, "rejected", "This tablet restarted or reconnected before the command was accepted. Send it again.") { done() }
             return
         }
@@ -547,6 +480,10 @@ object RemoteAgent {
             "STOP" -> claim(id, "accepted", null) { ok ->
                 if (!ok) { done() } else handleStop(id, done)
             }
+            "VERIFY", "VERIFY_EXPORT", "VERIFY_CLEAR" -> claim(id, "accepted", null) { ok ->
+                if (ok) handleVerify(id, cmd, type)
+                done()
+            }
             else -> claim(id, "accepted", null) { ok ->
                 if (!ok) { done() } else launchJob(id, cmd, type == "DRY_RUN", done)
             }
@@ -563,7 +500,7 @@ object RemoteAgent {
         if (cmd["targetUid"] != uid) return "Command is addressed to a different installation"
         if (st.schoolId.isBlank()) return "No school is assigned to this device"
         if (cmd["schoolId"] != st.schoolId) return "Wrong school: the command is for a different school than the one assigned to this device"
-        if (type !in listOf("STATUS", "SYNC", "STOP", "PAUSE", "RESUME", "START", "DRY_RUN")) return "Unknown command type"
+        if (type !in listOf("STATUS", "SYNC", "STOP", "PAUSE", "RESUME", "START", "DRY_RUN", "VERIFY", "VERIFY_EXPORT", "VERIFY_CLEAR")) return "Unknown command type"
 
         if (type == "STOP" || type == "PAUSE" || type == "RESUME") {
             val wanted = cmd["runId"] as? String
@@ -579,6 +516,12 @@ object RemoteAgent {
         }
         if (type == "STATUS" || type == "SYNC") return null
 
+        if (type.startsWith("VERIFY")) {
+            if (!Access.can(app, Access.P_REMOTE_JOBS)) return "Remote job execution is disabled by the administrator"
+            if (num(cmd["tab"]) !in listOf(1, 2)) return "Invalid tab"
+            if (num(cmd["limit"]) !in listOf(0, 5)) return "Invalid limit"
+            return null
+        }
         // ---- START / DRY_RUN ----
         val dry = type == "DRY_RUN"
         val tab = num(cmd["tab"]) ?: return "Missing tab"
@@ -660,6 +603,30 @@ object RemoteAgent {
     // =====================================================================================
     // STOP
     // =====================================================================================
+
+    /**
+     * Same actions as the tablet's Verification screen. "completed" means the job was started or
+     * the action was done; student data and the Excel file stay on the tablet.
+     */
+    private fun handleVerify(id: String, cmd: Map<String, Any?>, type: String) {
+        val sba = num(cmd["tab"])?.toInt() == 2
+        val svc = HelperService.instance
+        val error: String? = when {
+            svc == null -> "Accessibility service is OFF on the tablet"
+            svc.isRunnerBusy() -> "A job is already running on this tablet"
+            type == "VERIFY" -> {
+                val limit = num(cmd["limit"])?.toInt() ?: 0
+                if (sba) svc.startSbaVerification(limit) else svc.startVerification(limit)
+            }
+            type == "VERIFY_EXPORT" -> {
+                val saved = if (sba) SbaVerification.export(app) else Verification.export(app, "remote export")
+                if (saved) null else "Excel export failed on the tablet"
+            }
+            else -> { if (sba) SbaVerification.clear(app) else Verification.clear(app); null }
+        }
+        if (error == null) finishCommand(id, "completed", statusResult(), null)
+        else finishCommand(id, "failed", null, error)
+    }
 
     private fun handleStop(id: String, done: () -> Unit) {
         val svc = HelperService.instance
