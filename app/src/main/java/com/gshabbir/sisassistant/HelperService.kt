@@ -38,6 +38,7 @@ class HelperService : AccessibilityService() {
 
     // One overlay window. Its three states only show/hide views inside it (no window add/remove).
     private var panel: DragPanel? = null
+    private var curtain: TextView? = null
     private var lp: WindowManager.LayoutParams? = null
     private var fullBox: LinearLayout? = null
     private var miniBtn: TextView? = null
@@ -116,6 +117,7 @@ class HelperService : AccessibilityService() {
 
     override fun onUnbind(intent: Intent?): Boolean {
         runner?.stop("accessibility_off")
+        hideCurtain()
         Access.removeListener(accessListener)
         RemoteAgent.onAccessibilityChanged(false)
         h.removeCallbacks(tick)
@@ -245,6 +247,35 @@ class HelperService : AccessibilityService() {
                 rightMargin = dp(3)
             }
         )
+    }
+
+    /** A full-screen, non-touchable cover shown while Runner is reading or typing student
+     *  data, so Form-B numbers, names and marks are not visible on the tablet's screen.
+     *  The floating panel is re-added above it so progress and Stop stay usable. */
+    fun showCurtain(msg: String) {
+        if (curtain != null) { curtain?.text = msg; return }
+        try {
+            val v = TextView(this)
+            v.setBackgroundColor(0xFF10131A.toInt())
+            v.setTextColor(0xFF8793AD.toInt())
+            v.textSize = 13f
+            v.gravity = Gravity.CENTER
+            v.text = msg
+            val cp = WindowManager.LayoutParams(
+                WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT,
+                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+                PixelFormat.TRANSLUCENT)
+            wm?.addView(v, cp)
+            curtain = v
+            // Re-add the panel so it stacks above the curtain, not under it.
+            panel?.let { pv -> try { wm?.removeView(pv) } catch (_: Exception) { }; try { wm?.addView(pv, lp) } catch (_: Exception) { } }
+        } catch (_: Exception) { }
+    }
+
+    fun hideCurtain() {
+        curtain?.let { try { wm?.removeView(it) } catch (_: Exception) { } }
+        curtain = null
     }
 
     private fun buildPanel() {
