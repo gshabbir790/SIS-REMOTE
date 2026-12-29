@@ -175,10 +175,10 @@ dialog::backdrop{background:rgba(5,10,20,.6)}dialog input{width:100%;margin:4px 
 
 <section id="s-verify" class="hide"><h2 class="pt">Verification</h2>
 <div class="card"><h3>Tablet</h3><div class="row"><select id="vDev" aria-label="Device"></select></div><p class="muted" id="vState"></p><div class="row"><button id="vPause" class="warn">PAUSE</button><button id="vResume" class="ok">RESUME</button><button id="vStop" class="danger">STOP</button></div></div>
-<div class="card"><h3>Monthly Test Verification</h3><div class="row"><button class="ghost" data-t="1" data-v="VERIFY" data-l="5">Verify first 5</button><button class="ok" data-t="1" data-v="VERIFY" data-l="0">Start / Resume full</button><button class="ghost" data-t="1" data-v="VERIFY_EXPORT" data-l="0">Export Excel</button><button class="danger" data-t="1" data-v="VERIFY_CLEAR" data-l="0">Clear progress</button></div></div>
-<div class="card"><h3>SBA Verification (1st + 2nd Term)</h3><div class="row"><button class="ghost" data-t="2" data-v="VERIFY" data-l="5">Verify first 5</button><button class="ok" data-t="2" data-v="VERIFY" data-l="0">Start / Resume full</button><button class="ghost" data-t="2" data-v="VERIFY_EXPORT" data-l="0">Export Excel</button><button class="danger" data-t="2" data-v="VERIFY_CLEAR" data-l="0">Clear progress</button></div></div>
+<div class="card"><h3>Monthly Test Verification</h3><div class="row"><button class="ghost" data-t="1" data-v="VERIFY" data-l="5">Verify first 5</button><button class="ok" data-t="1" data-v="VERIFY" data-l="0">Start / Resume full</button><button class="ghost" data-t="1" data-v="VERIFY_EXPORT" data-l="0">Export Excel</button><button class="danger" data-t="1" data-v="VERIFY_CLEAR" data-l="0">Clear progress</button></div><div class="row" style="margin-top:10px"><input type="file" data-f="verify_monthly" accept=".csv,.xlsx" aria-label="Monthly list"><button class="ok" data-imp="verify_monthly">Import CSV / Excel to tablet</button></div></div>
+<div class="card"><h3>SBA Verification (1st + 2nd Term)</h3><div class="row"><button class="ghost" data-t="2" data-v="VERIFY" data-l="5">Verify first 5</button><button class="ok" data-t="2" data-v="VERIFY" data-l="0">Start / Resume full</button><button class="ghost" data-t="2" data-v="VERIFY_EXPORT" data-l="0">Export Excel</button><button class="danger" data-t="2" data-v="VERIFY_CLEAR" data-l="0">Clear progress</button></div><div class="row" style="margin-top:10px"><input type="file" data-f="verify_sba" accept=".csv,.xlsx" aria-label="SBA list"><button class="ok" data-imp="verify_sba">Import CSV / Excel to tablet</button></div></div>
 <div class="card"><h3>Progress and Excel files</h3><div id="verBox" class="muted">No verification data yet.</div></div>
-<p class="muted">Import the CSV / Excel list on the tablet first.</p></section>
+<p class="muted">A new list replaces the old one and clears its verification progress. It needs a B-Form or Enrollment column.</p></section>
 
 <section id="s-results" class="hide"><h2 class="pt">Student results</h2><div class="card"><h3>Student list (CSV)</h3><div class="row"><select id="listDev"></select><button id="listGet">Get from tablet</button><button id="listDl" class="ghost hide">Download CSV</button><button id="listDel" class="ghost hide">Delete from server</button></div><p id="listState" class="muted"></p></div><div class="card">
 <div class="row"><select id="rsRun" aria-label="Job"></select><select id="rsFilter" aria-label="Outcome"><option value="">All outcomes</option><option value="student_ok">Successful</option><option value="student_same">Already entered</option><option value="student_failed">Failed</option><option value="student_skipped">Skipped</option></select><input id="rsSearch" placeholder="CSV row number" inputmode="numeric"></div>
@@ -443,6 +443,23 @@ $('bSync').onclick=guard(async()=>{const d=needDevice();await send(d,'SYNC',{},{
 const verify=(type,tab,limit)=>guard(async()=>{const d=needDevice();
  if(type==='VERIFY_CLEAR'&&!await ask({title:'Clear verification progress',danger:true,okText:'Clear',html:'<p>The next verification will start again from the first student.</p>'}))return;
  await send(d,type,{tab,limit},{})});
+const loadXlsx=()=>window.XLSX?Promise.resolve():new Promise((ok,no)=>{const t=document.createElement('script');t.src='https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js';t.onload=ok;t.onerror=()=>no(new Error('Could not load the Excel reader.'));document.head.appendChild(t)});
+async function listText(f){
+ if(!/\.xlsx$/i.test(f.name))return(await f.text()).replace(/^\uFEFF/,'');
+ await loadXlsx();const wb=XLSX.read(await f.arrayBuffer());
+ const rows=XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]],{header:1,raw:true,defval:'',blankrows:false});
+ return rows.map(r=>r.map(v=>'"'+String(v).replace(/"/g,'""')+'"').join(',')).join('\n')}
+document.querySelectorAll('#s-verify [data-imp]').forEach(x=>x.onclick=guard(async()=>{
+ const d=needDevice(),kind=x.dataset.imp,f=document.querySelector(`[data-f="${kind}"]`).files[0];
+ if(!f)throw new Error('Choose a CSV or Excel file first.');
+ const text=await listText(f),students=text.split(/\r?\n/).filter(l=>l.replace(/[",\s]/g,'')).length-1;
+ if(students<1||students>3000)throw new Error('The list needs 1 to 3000 students.');
+ if(text.length>CSV_MAX)throw new Error('File is too large (max 250,000 characters).');
+ if(!await ask({title:'Send verification list',okText:'Send',html:`<p>Send <b>${esc(f.name)}</b> (${students} students)? It replaces the old list and clears that verification progress.</p>`}))return;
+ const ref=doc(collection(db,'sis_csv_transfers')),id=ref.id,b=writeBatch(db);
+ b.set(ref,{transferId:id,deviceId:d.id,schoolId:d.schoolId,targetUid:d.ownerUid,kind,content:text,rows:students,bytes:new Blob([text]).size,status:'queued',createdAt:serverTimestamp(),updatedAt:serverTimestamp(),expiresAt:Timestamp.fromMillis(Date.now()+600000),requestedBy:me.uid});
+ b.set(doc(db,'sis_audit','csv_'+id),auditData('CSV_UPLOAD',d.id,{kind,rows:students,school:d.schoolId}));
+ await b.commit();notice('List sent. See Remote control → Recent CSV transfers for “imported”.')}));
 document.querySelectorAll('#s-verify [data-v][data-t]').forEach(x=>x.onclick=verify(x.dataset.v,Number(x.dataset.t),Number(x.dataset.l)));
 $('vDev').onchange=()=>{$('ctlDevice').value=$('vDev').value;renderControl()};
 for(const [v,c] of [['vPause','bPause'],['vResume','bResume'],['vStop','bStop']])$(v).onclick=()=>$(c).click();
@@ -501,7 +518,7 @@ function renderCsv(d,why){
  if(d&&!csvOk)$('csvInfo').innerHTML+=`<br><b style="color:var(--bad)">${kind==='sba'?'SBA':'Monthly Test'} CSV import is not permitted for this tablet (Device permissions).</b>`;
  $('bCsv').disabled=!(d&&!why&&!run&&csvOk&&m&&!m.why&&csvText);
  const cs={queued:'info',imported:'ok',failed:'bad',rejected:'bad',expired:'off'};
- $('csvRows').innerHTML=transfers.map(t=>`<tr><td data-l="Time">${esc(fmt(t.createdAt))}</td><td data-l="Device"><code>${esc(t.deviceId)}</code></td><td data-l="Kind">${t.kind==='sba'?'SBA':'Monthly Test'}</td><td data-l="Students">${esc(t.rows)}</td><td data-l="Status">${tagc(t.status,cs[t.status]||'off')}</td><td data-l="Result">${esc(t.errorMessage||(t.result?(t.result.students+' imported'):'–'))}</td></tr>`).join('')||'<tr><td colspan="6">No transfers yet.</td></tr>'}
+ $('csvRows').innerHTML=transfers.map(t=>`<tr><td data-l="Time">${esc(fmt(t.createdAt))}</td><td data-l="Device"><code>${esc(t.deviceId)}</code></td><td data-l="Kind">${String(t.kind).endsWith('sba')?'SBA':'Monthly Test'}${String(t.kind).startsWith('verify_')?' verification':''}</td><td data-l="Students">${esc(t.rows)}</td><td data-l="Status">${tagc(t.status,cs[t.status]||'off')}</td><td data-l="Result">${esc(t.errorMessage||(t.result?(t.result.students+' imported'):'–'))}</td></tr>`).join('')||'<tr><td colspan="6">No transfers yet.</td></tr>'}
 $('bCsv').onclick=guard(async()=>{
  const d=needDevice();if(!csvMeta||csvMeta.why||!csvText)throw new Error('Choose a valid CSV first.');
  if(activeRun(d.id))throw new Error('A job is running on this device.');
