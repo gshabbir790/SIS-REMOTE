@@ -90,11 +90,13 @@ dialog::backdrop{background:rgba(5,10,20,.6)}dialog input{width:100%;margin:4px 
  .rt td::before{content:attr(data-l);color:var(--mut);font-size:12px;text-align:left;flex:0 0 36%}
  button{min-height:44px}.stat b{font-size:22px}
 }
-main{grid-column:1/-1}
-main nav#nav{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));grid-auto-flow:row dense;gap:10px;position:static;height:auto;overflow:visible;padding:0;background:transparent;border:0}
-main nav#nav>button{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;width:auto;min-height:92px;white-space:normal;background:var(--surface);border:1px solid var(--line);border-radius:14px;color:var(--ink)}
-main nav#nav>button.on{background:var(--pri);color:var(--pri-ink)}
-main nav#nav>section{grid-column:1/-1;min-width:0}
+#menuBtn{display:none}
+@media(max-width:959px){
+ #menuBtn{display:inline-flex}
+ nav#nav{position:fixed;top:56px;bottom:0;left:0;width:250px;flex-direction:column;overflow-y:auto;z-index:40;transform:translateX(-105%);transition:transform .2s;border-right:1px solid var(--line)}
+ nav#nav button{justify-content:flex-start;flex:0 0 auto}
+ body.menu nav#nav{transform:none;box-shadow:var(--shadow)}
+}
 </style></head><body>
 
 <svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
@@ -124,7 +126,7 @@ main nav#nav>section{grid-column:1/-1;min-width:0}
 <p class="muted">In the Firebase Console create the document <code>sis_admins/<span id="deniedUid"></span></code> with field <code>active</code> = true (boolean). Then sign in again.</p><button id="deniedOut" class="ghost">Sign out</button></div>
 
 <div id="app" class="hide">
-<header class="top"><div class="brand"><div class="logo"><svg class="ic"><use href="#i-shield"/></svg></div><div style="min-width:0"><b>SIS Assistant · Central Control</b><div class="who" id="who"></div></div></div>
+<header class="top"><div class="brand"><button id="menuBtn" class="ghost" type="button" aria-label="Menu">☰</button><div class="logo"><svg class="ic"><use href="#i-shield"/></svg></div><div style="min-width:0"><b>SIS Assistant · Central Control</b><div class="who" id="who"></div></div></div>
 <div class="topr"><button id="themeBtn" class="ghost" type="button"></button><button id="logout" class="ghost"><svg class="ic"><use href="#i-logout"/></svg><span class="lbl">Sign out</span></button></div></header>
 <div class="shell">
 <nav id="nav" aria-label="Sections"></nav>
@@ -171,7 +173,14 @@ main nav#nav>section{grid-column:1/-1;min-width:0}
 <div class="scroll"><table class="rt"><thead><tr><th></th><th>Job</th><th>School</th><th>Device</th><th>Scope</th><th>Mode</th><th>Status</th><th>Result</th><th>Started</th><th></th></tr></thead><tbody id="hRows"></tbody></table></div>
 <p class="muted">Running or paused jobs cannot be deleted: stop them first. Deleting a job removes its record, activity feed and command; an audit note is kept.</p></div></section>
 
-<section id="s-results" class="hide"><h2 class="pt">Student results</h2><div class="card"><h3>Student list (CSV)</h3><div class="row"><select id="listDev"></select><button id="listGet">Get from tablet</button><button id="listDl" class="ghost hide">Download CSV</button><button id="listDel" class="ghost hide">Delete from server</button></div><p id="listState" class="muted"></p></div><div class="card"><h3>Verification</h3><div id="verBox" class="muted">No verification data yet.</div></div><div class="card">
+<section id="s-verify" class="hide"><h2 class="pt">Verification</h2>
+<div class="card"><h3>Tablet</h3><div class="row"><select id="vDev" aria-label="Device"></select></div><p class="muted" id="vState"></p><div class="row"><button id="vPause" class="warn">PAUSE</button><button id="vResume" class="ok">RESUME</button><button id="vStop" class="danger">STOP</button></div></div>
+<div class="card"><h3>Monthly Test Verification</h3><div class="row"><button class="ghost" data-t="1" data-v="VERIFY" data-l="5">Verify first 5</button><button class="ok" data-t="1" data-v="VERIFY" data-l="0">Start / Resume full</button><button class="ghost" data-t="1" data-v="VERIFY_EXPORT" data-l="0">Export Excel</button><button class="danger" data-t="1" data-v="VERIFY_CLEAR" data-l="0">Clear progress</button></div></div>
+<div class="card"><h3>SBA Verification (1st + 2nd Term)</h3><div class="row"><button class="ghost" data-t="2" data-v="VERIFY" data-l="5">Verify first 5</button><button class="ok" data-t="2" data-v="VERIFY" data-l="0">Start / Resume full</button><button class="ghost" data-t="2" data-v="VERIFY_EXPORT" data-l="0">Export Excel</button><button class="danger" data-t="2" data-v="VERIFY_CLEAR" data-l="0">Clear progress</button></div></div>
+<div class="card"><h3>Progress and Excel files</h3><div id="verBox" class="muted">No verification data yet.</div></div>
+<p class="muted">Import the CSV / Excel list on the tablet first.</p></section>
+
+<section id="s-results" class="hide"><h2 class="pt">Student results</h2><div class="card"><h3>Student list (CSV)</h3><div class="row"><select id="listDev"></select><button id="listGet">Get from tablet</button><button id="listDl" class="ghost hide">Download CSV</button><button id="listDel" class="ghost hide">Delete from server</button></div><p id="listState" class="muted"></p></div><div class="card">
 <div class="row"><select id="rsRun" aria-label="Job"></select><select id="rsFilter" aria-label="Outcome"><option value="">All outcomes</option><option value="student_ok">Successful</option><option value="student_same">Already entered</option><option value="student_failed">Failed</option><option value="student_skipped">Skipped</option></select><input id="rsSearch" placeholder="CSV row number" inputmode="numeric"></div>
 <div class="summary" id="rsSummary" style="margin-top:10px"></div>
 <div class="scroll"><table class="rt"><thead><tr><th>CSV row</th><th>Outcome</th><th>Reason</th><th>Time</th></tr></thead><tbody id="rsRows"></tbody></table></div>
@@ -415,7 +424,7 @@ function renderControl(){
  $('bPause').disabled=!!why||!run||run.status==='paused'||run.status==='starting';$('bResume').disabled=!!why||!run||run.status!=='paused';
  $('bStatus').disabled=$('bSync').disabled=!!why;$('bDry').disabled=!!dryWhy;$('bStart').disabled=!!startWhy;$('bStop').disabled=!!why;
  $('ctlWhy').textContent=!d?'':(why||startWhy||dryWhy||'');
- renderCsv(d,why);
+ renderCsv(d,why);renderVerify();
 }
 ['ctlDevice','jobTab','jobTerm','jobMode','jobOverwrite'].forEach(i=>$(i).onchange=renderControl);
 function jobParams(kind){
@@ -431,6 +440,17 @@ async function send(d,type,extra,auditDetails){
 const needDevice=()=>{const d=selDevice(),w=blockReason(d);if(w)throw new Error(w);return d};
 $('bStatus').onclick=guard(async()=>{const d=needDevice();await send(d,'STATUS',{},{})});
 $('bSync').onclick=guard(async()=>{const d=needDevice();await send(d,'SYNC',{},{})});
+const verify=(type,tab,limit)=>guard(async()=>{const d=needDevice();
+ if(type==='VERIFY_CLEAR'&&!await ask({title:'Clear verification progress',danger:true,okText:'Clear',html:'<p>The next verification will start again from the first student.</p>'}))return;
+ await send(d,type,{tab,limit},{})});
+document.querySelectorAll('#s-verify [data-v][data-t]').forEach(x=>x.onclick=verify(x.dataset.v,Number(x.dataset.t),Number(x.dataset.l)));
+$('vDev').onchange=()=>{$('ctlDevice').value=$('vDev').value;renderControl()};
+for(const [v,c] of [['vPause','bPause'],['vResume','bResume'],['vStop','bStop']])$(v).onclick=()=>$(c).click();
+function renderVerify(){const d=selDevice(),sel=$('vDev');sel.innerHTML=$('ctlDevice').innerHTML;sel.value=$('ctlDevice').value;
+ for(const [v,c] of [['vPause','bPause'],['vResume','bResume'],['vStop','bStop']])$(v).disabled=$(c).disabled;
+ const st=d&&statuses[d.id]||{},why=d?blockReason(d):'Select a device.';
+ $('vState').textContent=why||((online(d)?'Online':'Offline')+(st.accessibilityEnabled===false?' · Accessibility OFF':'')+(st.runnerBusy?' · A job is running':' · Idle'));
+ document.querySelectorAll('#s-verify [data-v][data-t]').forEach(x=>x.disabled=!!why||!!st.runnerBusy)}
 $('bDry').onclick=guard(async()=>{const d=needDevice(),p=jobParams('DRY_RUN');
  if(!await ask({title:'Run a DRY RUN',html:`<p>The tablet will walk through <b>every student</b> of <b>${esc(scopeLabel(p))}</b> without saving anything.</p>${sumHtml(d,p)}`,okText:'Start dry run'}))return;
  await send(d,'DRY_RUN',p,{scope:p.scope,overwrite:p.overwrite})});
@@ -656,14 +676,14 @@ $('saveConfig').onclick=guard(async()=>{const v=$('licenseRequired').checked,b=w
  b.set(doc(db,'sis_config','app'),{licenseRequired:v,updatedAt:serverTimestamp(),updatedBy:me.uid},{merge:true});b.set(auditRef(),auditData('CONFIG_CHANGE','sis_config/app',{licenseRequired:v}));await b.commit();notice('Saved.')});
 
 /* ---- navigation ---- */
-const TABS=[['overview','Overview','grid'],['devices','Devices','tablet'],['devstat','Device status','wifi'],['control','Remote control','sliders'],['live','Live jobs','live'],['history','Job history','clock'],['results','Student results','done'],['activity','Activity log','live'],['audit','Audit logs','shield'],['schools','Schools & licensing','school']];
+const TABS=[['overview','Overview','grid'],['devices','Devices','tablet'],['devstat','Device status','wifi'],['control','Remote control','sliders'],['live','Live jobs','live'],['history','Job history','clock'],['verify','Verification','check'],['results','Student results','done'],['activity','Activity log','live'],['audit','Audit logs','shield'],['schools','Schools & licensing','school']];
 $('nav').innerHTML=TABS.map(([k,l,i])=>`<button data-k="${k}">${icon(i)}<span>${l}</span></button>`).join('');
-/* accordion dashboard: one card open at a time, details open under its card */
-const nav=$('nav');document.querySelector('main').appendChild(nav);
-nav.querySelectorAll(':scope>button').forEach(btn=>{btn.setAttribute('aria-expanded','false');btn.after($('s-'+btn.dataset.k))});
+/* side menu: one page on screen at a time */
+const nav=$('nav');
 function show(k){tab=k;TABS.forEach(([x])=>$('s-'+x).classList.toggle('hide',x!==k));
- nav.querySelectorAll(':scope>button').forEach(b=>{const on=b.dataset.k===k;b.classList.toggle('on',on);b.setAttribute('aria-expanded',String(on))});
- renderAll();if(k)nav.querySelector(`:scope>button[data-k="${k}"]`).scrollIntoView({block:'nearest'})}
-nav.addEventListener('click',e=>{const b=e.target.closest('button[data-k]');if(b&&b.parentElement===nav)show(tab===b.dataset.k?'':b.dataset.k)});
+ nav.querySelectorAll('button').forEach(x=>x.classList.toggle('on',x.dataset.k===k));
+ document.body.classList.remove('menu');renderAll();scrollTo(0,0)}
+nav.addEventListener('click',e=>{const x=e.target.closest('button[data-k]');if(x)show(x.dataset.k)});
+$('menuBtn').onclick=()=>document.body.classList.toggle('menu');
 show('overview');
 </script></body></html>
