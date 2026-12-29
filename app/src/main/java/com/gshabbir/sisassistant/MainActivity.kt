@@ -301,7 +301,8 @@ class MainActivity : Activity() {
         }
         body.addView(col)
         scroll = body
-        root.addView(body, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        val page: View = if (tab == "results") resultCards() else body
+        root.addView(page, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         root.addView(bottomNav())
         setContentView(root)
         body.post { body.scrollTo(0, keep) }
@@ -359,7 +360,7 @@ class MainActivity : Activity() {
         bar.elevation = d(8).toFloat()
         val items = listOf(
             Triple("home", "Dashboard", "grid"), 
-            Triple("actions", "Action", "play"), Triple("verify", "Verification", "check"), Triple("reports", "Reports", "report"), Triple("settings", "Settings", "gear")
+            Triple("actions", "Action", "play"), Triple("verify", "Verification", "check"), Triple("reports", "Reports", "report"), Triple("results", "Results Cards", "report"), Triple("settings", "Settings", "gear")
         )
         for ((k, label, icon) in items) {
             if (k == "verify" && !Access.can(this, Access.P_LOCAL_PANEL)) continue
@@ -552,12 +553,100 @@ class MainActivity : Activity() {
     private var actionOverwrite = false
     private var monthlyOverwrite = false
 
+    // ---------------------------------------------------------------- Student list (local)
+    private var studentCsv: String? = null
+    private var studentStatus = ""
+    private var classFrom = 0
+    private var classTo = StudentList.classes.lastIndex
+
+    private fun studentListCard(col: LinearLayout) {
+        val c = addCard(col)
+        c.addView(Ui.text(this, "Student list from SIS (PDF)", 15f, th.pri, true))
+        fun picker(label: String, value: Int, set: (Int) -> Unit) {
+            c.addView(Ui.button(this, "$label: ${StudentList.classes[value]}", th) {
+                AlertDialog.Builder(this).setTitle(label)
+                    .setItems(StudentList.classes.toTypedArray()) { _, i -> set(i); render(true) }.show()
+            })
+        }
+        picker("From class", classFrom) { classFrom = it; if (classTo < it) classTo = it }
+        picker("To class", classTo) { classTo = it; if (classFrom > it) classFrom = it }
+        c.addView(Ui.button(this, "Get from tablet", th) { getStudents() })
+        if (studentStatus.isNotEmpty()) c.addView(Ui.text(this, studentStatus, 13f, th.muted))
+        if (studentCsv != null) c.addView(Ui.button(this, "Save CSV", th) {
+            startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                .setType("text/csv").putExtra(Intent.EXTRA_TITLE, "students.csv"), 42)
+        })
+    }
+
+    private fun getStudents() {
+        val svc = HelperService.instance
+        if (svc == null) { toast("Turn Accessibility ON first"); return }
+        if (svc.isRunnerBusy()) { toast("Wait for the current job"); return }
+        val from = classFrom
+        val to = classTo
+        studentCsv = null
+        studentStatus = "Reading list from SIS..."
+        render(true)
+        Thread {
+            var csv: String? = null
+            val msg = try {
+                val r = StudentList.fetch(svc, from, to)
+                csv = r.csv
+                "${r.count} students ready. Tap Save CSV."
+            } catch (e: Exception) { "Failed: " + e.message }
+            runOnUiThread {
+                studentCsv = csv
+                studentStatus = msg
+                toast(msg)
+                render(true)
+            }
+        }.start()
+    }
+
+    // ---------------------------------------------------------------- Result cards
+    private var cards: android.webkit.WebView? = null
+    private var fileCallback: android.webkit.ValueCallback<Array<android.net.Uri>>? = null
+
+    @android.annotation.SuppressLint("SetJavaScriptEnabled")
+    private fun resultCards(): View {
+        cards?.let { (it.parent as? ViewGroup)?.removeView(it); return it }
+        val w = android.webkit.WebView(this)
+        w.settings.javaScriptEnabled = true
+        w.settings.domStorageEnabled = true
+        w.addJavascriptInterface(object {
+            @android.webkit.JavascriptInterface
+            fun print() = runOnUiThread {
+                val manager = getSystemService(Context.PRINT_SERVICE) as android.print.PrintManager
+                manager.print("Result cards", w.createPrintDocumentAdapter("Result cards"), null)
+            }
+        }, "AndroidPrint")
+        w.webViewClient = object : android.webkit.WebViewClient() {
+            override fun onPageFinished(view: android.webkit.WebView, url: String) {
+                view.evaluateJavascript("window.print=function(){AndroidPrint.print()};", null)
+            }
+        }
+        w.webChromeClient = object : android.webkit.WebChromeClient() {
+            override fun onShowFileChooser(view: android.webkit.WebView, callback: android.webkit.ValueCallback<Array<android.net.Uri>>, params: android.webkit.WebChromeClient.FileChooserParams): Boolean {
+                fileCallback?.onReceiveValue(null)
+                fileCallback = callback
+                val image = params.acceptTypes.any { it.startsWith("image") }
+                startActivityForResult(Intent(Intent.ACTION_GET_CONTENT).addCategory(Intent.CATEGORY_OPENABLE)
+                    .setType(if (image) "image/*" else "*/*"), 41)
+                return true
+            }
+        }
+        w.loadUrl("file:///android_asset/result-cards.html")
+        cards = w
+        return w
+    }
+
     private fun actionsContent(col: LinearLayout) {
         title(col, "ACTION")
         if (!Access.can(this, Access.P_LOCAL_PANEL)) {
             col.addView(Ui.text(this, "Local control is not enabled for this tablet.", 13f, th.muted))
             return
         }
+        studentListCard(col)
         fold(col, "asba", "SBA") { box ->
             val c = addCard(box)
             val names = listOf("Dual Term", "2nd Term", "Final Term")
@@ -904,6 +993,20 @@ class MainActivity : Activity() {
 
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (requestCode == 41) {
+            fileCallback?.onReceiveValue(android.webkit.WebChromeClient.FileChooserParams.parseResult(resultCode, data))
+            fileCallback = null
+            return
+        }
+        if (requestCode == 42) {
+            val out = data?.data
+            val csv = studentCsv
+            if (resultCode == RESULT_OK && out != null && csv != null) try {
+                contentResolver.openOutputStream(out)!!.use { it.write(("\uFEFF" + csv).toByteArray()) }
+                toast("CSV saved")
+            } catch (e: Exception) { toast("Save error: " + e.message) }
+            return
+        }
         super.onActivityResult(requestCode, resultCode, data)
         val uri = data?.data
         if (requestCode == 44 && resultCode == RESULT_OK && uri != null) {

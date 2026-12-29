@@ -10,6 +10,7 @@ import java.util.concurrent.LinkedBlockingQueue
 class PdfReceiverActivity : Activity() {
     companion object {
         @Volatile var waiting: LinkedBlockingQueue<ByteArray>? = null
+        @Volatile var closedAt = 0L
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -19,7 +20,7 @@ class PdfReceiverActivity : Activity() {
         try {
             if (uri != null && queue != null) {
                 contentResolver.openInputStream(uri)?.use { queue.offer(it.readBytes()) }
-            } else if (uri != null) {
+            } else if (uri != null && System.currentTimeMillis() - closedAt > 600_000) {
                 // Not our request: pass the file on to a normal PDF viewer.
                 val view = Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/pdf")
                     .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)

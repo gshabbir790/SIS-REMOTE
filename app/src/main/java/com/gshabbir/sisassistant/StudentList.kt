@@ -70,7 +70,20 @@ object StudentList {
         return title
     }
 
-    fun fetch(s: AccessibilityService): Result {
+    @Volatile private var busy = false
+    val classes = listOf("ECE", "Nursery", "Katchi") + (1..12).map { it.toString() }
+    private fun rank(cls: String): Int {
+        val first = cls.trim().split(" ", "-").first()
+        return classes.indexOfFirst { it.equals(first, true) }
+    }
+
+    /** from/to are positions in [classes]; the full range keeps every row. */
+    fun fetch(s: AccessibilityService, from: Int = 0, to: Int = classes.lastIndex): Result {
+        synchronized(this) { check(!busy) { "A student list is already being read" }; busy = true }
+        try { return read(s, from, to) } finally { busy = false }
+    }
+
+    private fun read(s: AccessibilityService, from: Int, to: Int): Result {
         val rows = sortedMapOf<Int, List<String>>()
         var title = ""
         val pdf = java.util.concurrent.LinkedBlockingQueue<ByteArray>()
@@ -78,9 +91,10 @@ object StudentList {
         try {
             openList(s)
             var idle = 0
-            var waits = 0
+            val deadline = System.currentTimeMillis() + 180_000
             var steps = 0
-            while (idle < 5 && steps++ < 500) {
+            while (idle < 5 && steps < 500) {
+                if (title.isNotEmpty()) steps++
                 val bytes = pdf.poll(200, java.util.concurrent.TimeUnit.MILLISECONDS)
                 if (bytes != null) {
                     // Hidden route: the PDF came straight to this app, nothing is on screen.
@@ -94,7 +108,8 @@ object StudentList {
                 }
                 val all = nodes(s).filter { it.packageName != s.packageName }
                 // Android's "open with" chooser: dismiss it at once so nothing lingers on screen.
-                val once = all.firstOrNull { it.viewIdResourceName == "android:id/button_once" }
+                all.firstOrNull { it.text?.toString() == "SIS list reader" }?.let { click(it); Thread.sleep(500) }
+                val once = nodes(s).firstOrNull { it.viewIdResourceName == "android:id/button_once" }
                 if (once != null) { click(once); continue }
                 // Fallback: another viewer is the default, so read it from the screen.
                 val before = rows.size
@@ -104,7 +119,7 @@ object StudentList {
                     if (found.isNotEmpty()) title = found
                     if (n.contentDescription?.contains("ENRL") == true || found.isNotEmpty()) visible = true
                 }
-                if (title.isEmpty()) { if (++waits > 60) error("The student PDF did not open"); continue }
+                if (title.isEmpty()) { if (System.currentTimeMillis() > deadline) error("The student PDF did not open. On the tablet, clear the default PDF app (Settings > Apps > PDF viewer > Open by default) and try again"); continue }
                 if (!visible) error("The PDF was closed before the list was complete. Send the request again.")
                 idle = if (rows.size == before) idle + 1 else 0
                 all.firstOrNull { it.packageName != SIS && it.isScrollable }
@@ -112,11 +127,15 @@ object StudentList {
             }
         } finally {
             PdfReceiverActivity.waiting = null
+            PdfReceiverActivity.closedAt = System.currentTimeMillis()
         }
         if (rows.isEmpty()) error("No student rows could be read")
         fun q(v: String) = "\"" + v.replace("\"", "\"\"") + "\""
+        val missing = rows.lastKey() - rows.size
+        if (from > 0 || to < classes.lastIndex) rows.values.removeAll { rank(it[4]) !in from..to }
+        if (rows.isEmpty()) error("No students found in the selected classes")
         val head = listOf("Enrl", "Name", "Father", "Bform", "Class")
         val csv = (listOf(head) + rows.values).joinToString("\r\n") { r -> r.joinToString(",") { q(it) } }
-        return Result(csv, rows.size, rows.lastKey() - rows.size, title)
+        return Result(csv, rows.size, missing, title)
     }
 }
