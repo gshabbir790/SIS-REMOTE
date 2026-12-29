@@ -241,6 +241,12 @@ class Runner(private val svc: HelperService) {
                         }
                         continue
                     }
+                    // A run that stopped earlier can leave SIS on a profile or result screen.
+                    if (readOnly && listOf("btn_result", "etTermOneObtain", "tvTermOneTotal", "monthly_subject_name")
+                            .any { byId(it).isNotEmpty() }) {
+                        if (!closeDryRunAndReturnToSearch()) return "Close the open student form in SIS and start again"
+                        continue
+                    }
                     if (readOnly) return "Unrecognized SIS screen; open SIS home or Students and retry"
                     if (backs >= 6) return "Could not reach Students > Search Students. The SIS app may be on a screen that needs you (for example a login)."
                     backs++
@@ -1021,7 +1027,6 @@ class Runner(private val svc: HelperService) {
             else -> null
         }
         stopFlag = false; stopReason = ""; pauseRequested = false; paused = false; running = true
-        svc.showCurtain("SIS Assistant is working\nScreen hidden for privacy")
         val now = System.currentTimeMillis()
         live = LiveState(true, if (readOnlyMarks) "SBA 1st Term saved marks (read only)" else "SBA 1st Term suggestions (read only)", students.size, 0, 0, 0, 0, 0, 0, "", "", "starting", false, now, now, false, "running")
         val thread = Thread {
@@ -1122,7 +1127,7 @@ class Runner(private val svc: HelperService) {
                     val saved = SbaSuggestions.export(ctx, rows, summary, readOnlyMarks)
                     svc.note("SBA suggestions $completion: $done/${students.size}. " + if (saved) "Excel saved in Downloads/SISHelper" else "Excel export failed")
                 } catch (_: Exception) { svc.note("SBA suggestions: Excel export failed") }
-                running = false; paused = false; pauseRequested = false; svc.hideCurtain()
+                running = false; paused = false; pauseRequested = false
                 live = live?.copy(finished=true, paused=false, status=completion, stage="", updatedAt=System.currentTimeMillis())
             }
         }
@@ -1138,7 +1143,6 @@ class Runner(private val svc: HelperService) {
         val keys = (0 until master.length()).map { Verification.key(master.getJSONObject(it).optString("b")) }
         if (keys.any { it.length != 13 } || keys.distinct().size != keys.size) return "Invalid or duplicate B-Form in master"
         stopFlag = false; stopReason = ""; pauseRequested = false; paused = false; running = true
-        svc.showCurtain("SIS Assistant is working\nScreen hidden for privacy")
         val started = System.currentTimeMillis()
         val end = if (limit > 0) minOf(limit, master.length()) else master.length()
         live = LiveState(true, "Monthly verification", end, 0, 0, 0, 0, 0, 0, "", "", "starting", false, started, started, false, "running")
@@ -1161,7 +1165,7 @@ class Runner(private val svc: HelperService) {
                 if (!Access.can(ctx, Access.P_SAVE_REPORT) || !Verification.export(ctx, completion)) svc.note("Verification saved; Excel export unavailable")
                 else svc.note("Verification $completion; Excel saved in Downloads/SISHelper")
             } catch (e: Exception) { completion = "failed"; svc.note("Verification failed: ${e.javaClass.simpleName}") }
-            finally { running = false; paused = false; pauseRequested = false; svc.hideCurtain(); live = live?.copy(finished=true, paused=false, status=completion, stage="", updatedAt=System.currentTimeMillis()) }
+            finally { running = false; paused = false; pauseRequested = false; live = live?.copy(finished=true, paused=false, status=completion, stage="", updatedAt=System.currentTimeMillis()) }
         }
         thread.isDaemon = true; thread.start(); return null
     }
@@ -1286,7 +1290,6 @@ class Runner(private val svc: HelperService) {
         val list = SbaVerification.students(ctx)
         if (list.isEmpty()) return "Import SBA 1st and 2nd Term files first"
         stopFlag = false; stopReason = ""; pauseRequested = false; paused = false; running = true
-        svc.showCurtain("SIS Assistant is working\nScreen hidden for privacy")
         val end = if (limit > 0) minOf(limit, list.size) else list.size
         val started = System.currentTimeMillis()
         live = LiveState(true, "SBA verification", end, 0, 0, 0, 0, 0, 0, "", "", "starting", false, started, started, false, "running")
@@ -1303,7 +1306,7 @@ class Runner(private val svc: HelperService) {
                 completion = if (!stopFlag && done == end) "completed" else "stopped"
                 svc.note(if (SbaVerification.export(ctx)) "SBA verification $completion; Excel saved in Downloads/SISHelper" else "Excel export failed")
             } catch (e: Exception) { completion = "failed"; svc.note("SBA verification failed: ${e.javaClass.simpleName}") }
-            finally { running = false; paused = false; pauseRequested = false; svc.hideCurtain(); live = live?.copy(finished = true, status = completion) }
+            finally { running = false; paused = false; pauseRequested = false; live = live?.copy(finished = true, status = completion) }
         }.apply { isDaemon = true }.start()
         return null
     }
@@ -1514,7 +1517,6 @@ class Runner(private val svc: HelperService) {
         stopFlag = false
         stopReason = ""
         running = true
-        svc.showCurtain("SIS Assistant is working\nScreen hidden for privacy")
         // Full-class Dry Run intentionally ignores the live-run limit.
         val plannedTotal = if (!dry && limit > 0) minOf(limit, list.size) else list.size
         val t = Thread {
@@ -1582,7 +1584,6 @@ class Runner(private val svc: HelperService) {
                         live = live?.copy(paused = true, updatedAt = System.currentTimeMillis())
                         stage("paused")
                         svc.note("Paused. Waiting for Resume")
-            svc.hideCurtain()
                         try { listener?.onPaused() } catch (_: Exception) { }
                         while (pauseRequested && !stopFlag) {
                             Access.stopReasonIfBlocked(ctx)?.let { stop(it) }
@@ -1592,7 +1593,6 @@ class Runner(private val svc: HelperService) {
                         live = live?.copy(paused = false, updatedAt = System.currentTimeMillis())
                         if (stopFlag) break
                         stage("resuming")
-                        svc.showCurtain("SIS Assistant is working\nScreen hidden for privacy")
                         try { listener?.onResumed() } catch (_: Exception) { }
                         val resumeErr = openSisToSearch()
                         if (resumeErr != null && !stopFlag) {
@@ -1735,7 +1735,7 @@ class Runner(private val svc: HelperService) {
             }
             val reasonNow = stopReason
             val wasStopped = stopFlag && processedN < plannedTotal
-            running = false; svc.hideCurtain()
+            running = false
             strictNoOverwrite = false
             paused = false
             pauseRequested = false

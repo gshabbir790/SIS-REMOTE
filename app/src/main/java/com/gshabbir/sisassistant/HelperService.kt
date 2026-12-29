@@ -38,7 +38,6 @@ class HelperService : AccessibilityService() {
 
     // One overlay window. Its three states only show/hide views inside it (no window add/remove).
     private var panel: DragPanel? = null
-    private var curtain: TextView? = null
     private var lp: WindowManager.LayoutParams? = null
     private var fullBox: LinearLayout? = null
     private var miniBtn: TextView? = null
@@ -80,9 +79,13 @@ class HelperService : AccessibilityService() {
         override fun run() { updateStatus(); h.postDelayed(this, 1000) }
     }
 
+    private var searchMask: SearchMask? = null
+
     override fun onServiceConnected() {
         instance = this
         runner = Runner(this)
+        searchMask?.stop()
+        searchMask = SearchMask(this) { runner?.running == true }.also { it.start() }
         Store.scope = ""
         buildPanel()
         note("Select Monthly Test or SBA")
@@ -117,7 +120,7 @@ class HelperService : AccessibilityService() {
 
     override fun onUnbind(intent: Intent?): Boolean {
         runner?.stop("accessibility_off")
-        hideCurtain()
+        searchMask?.stop()
         Access.removeListener(accessListener)
         RemoteAgent.onAccessibilityChanged(false)
         h.removeCallbacks(tick)
@@ -249,35 +252,6 @@ class HelperService : AccessibilityService() {
         )
     }
 
-    /** A full-screen, non-touchable cover shown while Runner is reading or typing student
-     *  data, so Form-B numbers, names and marks are not visible on the tablet's screen.
-     *  The floating panel is re-added above it so progress and Stop stay usable. */
-    fun showCurtain(msg: String) {
-        if (curtain != null) { curtain?.text = msg; return }
-        try {
-            val v = TextView(this)
-            v.setBackgroundColor(0xFF10131A.toInt())
-            v.setTextColor(0xFF8793AD.toInt())
-            v.textSize = 13f
-            v.gravity = Gravity.CENTER
-            v.text = msg
-            val cp = WindowManager.LayoutParams(
-                WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT,
-                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
-                PixelFormat.TRANSLUCENT)
-            wm?.addView(v, cp)
-            curtain = v
-            // Re-add the panel so it stacks above the curtain, not under it.
-            panel?.let { pv -> try { wm?.removeView(pv) } catch (_: Exception) { }; try { wm?.addView(pv, lp) } catch (_: Exception) { } }
-        } catch (_: Exception) { }
-    }
-
-    fun hideCurtain() {
-        curtain?.let { try { wm?.removeView(it) } catch (_: Exception) { } }
-        curtain = null
-    }
-
     private fun buildPanel() {
         val manager = getSystemService(WINDOW_SERVICE) as WindowManager
         wm = manager
@@ -319,8 +293,8 @@ class HelperService : AccessibilityService() {
         val slp = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         slp.rightMargin = dp(8)
         header.addView(status, slp)
-        header.addView(debugChip(chip("Dump", 0xFF5A6B8C.toInt()) { dump(0) }))
-        header.addView(debugChip(chip("Log", 0xFF5A6B8C.toInt()) { saveFile(Store.readLog(this), "sis_log_", ".txt") }))
+        header.addView(chip("Dump", 0xFF5A6B8C.toInt()) { dump(0) })
+        header.addView(chip("Log", 0xFF5A6B8C.toInt()) { saveFile(Store.readLog(this), "sis_log_", ".txt") })
         for (b in listOf(chip("\u2013", 0xFF4A5568.toInt()) { minimize() }, chip("\u2715", 0xFF8A3030.toInt()) { closeAll() })) {
             b.textSize = 18f
             b.setPadding(0, 0, 0, 0)
@@ -372,8 +346,8 @@ class HelperService : AccessibilityService() {
         addWeightedChip(row1, chip("\u25B6 5", 0xFF2D7DD2.toInt()) { doRun(5, false, "first 5") })
         addWeightedChip(row1, chip("\u25B6 All", 0xFF2E9E5B.toInt()) { doRun(0, false, "all students") })
         addWeightedChip(row1, chip("\u25A0 Stop", 0xFFD64545.toInt()) { runner?.stop("local_stop"); note("Stop requested") })
-        addWeightedChip(row1, debugChip(chip("Dump", 0xFF5A6B8C.toInt()) { dump(0) }))
-        addWeightedChip(row1, debugChip(chip("Log", 0xFF5A6B8C.toInt()) { saveFile(Store.readLog(this), "sis_log_", ".txt") }))
+        addWeightedChip(row1, chip("Dump", 0xFF5A6B8C.toInt()) { dump(0) })
+        addWeightedChip(row1, chip("Log", 0xFF5A6B8C.toInt()) { saveFile(Store.readLog(this), "sis_log_", ".txt") })
         val row2 = LinearLayout(this)
         row2.orientation = LinearLayout.HORIZONTAL
         row2.setPadding(0, dp(5), 0, 0)
@@ -536,11 +510,7 @@ class HelperService : AccessibilityService() {
         refreshUi()
     }
 
-    private val debugChips = ArrayList<View>()
-    private fun debugChip(v: TextView): TextView { debugChips.add(v); return v }
-
     private fun refreshUi() {
-        debugChips.forEach { it.visibility = if (remoteMode()) View.GONE else View.VISIBLE }
         val on = 0xFF2563EB.toInt()
         val off = 0xFF3B4A66.toInt()
         setChipColor(tabMonthly, if (tab == 1) on else off)
@@ -764,28 +734,20 @@ class HelperService : AccessibilityService() {
             setBar(pct)
             remoteLine2?.text = "\u23F1 ${clock(elapsed)} \u00B7 Left $left"
         } else {
-            remoteLine1?.text = "Remotely controlled \u00B7 Waiting for admin"
+            remoteLine1?.text = "Start from the app: Action tab"
             setBar(0)
             remoteLine2?.text = ""
         }
         remoteStopChip?.visibility = if (busy) View.VISIBLE else View.GONE
     }
 
-    /** Remote: the panel only shows progress; all commands are in the app's Action tab.
-     *  Local: restore the tabs/term/action controls that refreshUi() last set up. */
-    private fun applyMode(remote: Boolean) {
-        if (remote) {
-            tabsBox?.visibility = View.GONE
-            termRow?.visibility = View.GONE
-            actionBox?.visibility = View.GONE
-            remoteBox?.visibility = View.VISIBLE
-            updateRemoteBox()
-        } else {
-            remoteBox?.visibility = View.GONE
-            tabsBox?.visibility = View.VISIBLE
-            termRow?.visibility = if (tab == 2) View.VISIBLE else View.GONE
-            actionBox?.visibility = if (tab != 0) View.VISIBLE else View.GONE
-        }
+    /** The panel only shows progress; all commands are in the app's Action tab. */
+    private fun applyRemoteMode() {
+        tabsBox?.visibility = View.GONE
+        termRow?.visibility = View.GONE
+        actionBox?.visibility = View.GONE
+        remoteBox?.visibility = View.VISIBLE
+        updateRemoteBox()
     }
 
     private fun updateStatus() {
@@ -807,7 +769,7 @@ class HelperService : AccessibilityService() {
         val t = if (job == null) "SIS Assistant" + (if (remote) " \u00B7 Remote" else "")
             else "${job.label} \u00B7 ${job.ok} OK" + (if (job.failed > 0) "  \u2022 ${job.failed} FAIL" else "")
         statusView?.text = t
-        applyMode(remote)
+        applyRemoteMode()
         val nv = noteView ?: return
         if (noteText.isNotEmpty()) {
             nv.text = noteText
