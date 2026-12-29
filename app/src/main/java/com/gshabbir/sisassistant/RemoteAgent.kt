@@ -410,6 +410,16 @@ object RemoteAgent {
         if (doc.getString("deviceId") != deviceId) return "CSV is addressed to a different device"
         if (doc.getString("targetUid") != uid) return "CSV is addressed to a different installation"
         if (st.schoolId.isBlank() || doc.getString("schoolId") != st.schoolId) return "Wrong school: the CSV is for a different school than the one assigned to this device"
+        if (kind.startsWith("verify_")) {
+            if (kind != "verify_monthly" && kind != "verify_sba") return "Unknown CSV kind"
+            if (!Access.can(app, if (kind == "verify_sba") Access.P_IMPORT_SBA else Access.P_IMPORT_MONTHLY))
+                return "CSV import is disabled by the administrator"
+            if (active != null || HelperService.instance?.isRunnerBusy() == true) return "A job is running: CSV import refused"
+            return try {
+                val n = Table.people(Store.parseCsv(text)).size
+                if (n in 1..3000) null else "The list needs 1 to 3000 students"
+            } catch (e: IllegalArgumentException) { e.message }
+        }
         if (kind != "monthly" && kind != "sba") return "Unknown CSV kind"
         if (kind == "sba" && !Access.can(app, Access.P_IMPORT_SBA)) return "SBA CSV import is disabled by the administrator"
         if (kind == "monthly" && !Access.can(app, Access.P_IMPORT_MONTHLY)) return "Monthly Test CSV import is disabled by the administrator"
@@ -442,7 +452,11 @@ object RemoteAgent {
         finishTransfer(id, "imported", null, result) { ok ->
             if (ok) {
                 try {
-                    Store.importCsv(app, text, kind == "sba")
+                    when (kind) {
+                        "verify_sba" -> SbaVerification.importFile(app, text.toByteArray(Charsets.UTF_8))
+                        "verify_monthly" -> Verification.importMaster(app, Verification.parseMaster(text.toByteArray(Charsets.UTF_8)))
+                        else -> Store.importCsv(app, text, kind == "sba")
+                    }
                     lastError = ""
                     lastErrorAt = 0L
                 } catch (e: Exception) {
