@@ -470,7 +470,7 @@ service cloud.firestore {
           && c.requestedBy == request.auth.uid
           && c.createdAt == request.time
           && c.updatedAt == request.time
-          && c.kind in ['monthly', 'sba']
+          && c.kind in ['monthly', 'sba', 'verify_monthly', 'verify_sba']
           && c.content is string && c.content.size() > 0 && c.content.size() <= 250000
           && c.rows is int && c.rows >= 1 && c.rows <= 3000
           && c.bytes is int && c.bytes > 0 && c.bytes <= 1000000
