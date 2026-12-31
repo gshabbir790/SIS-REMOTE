@@ -789,23 +789,8 @@ class HelperService : AccessibilityService() {
     // ---------------- dump ----------------
     private fun dump(delayMs: Long) {
         h.postDelayed({
-            try {
-                val roots = windows.mapNotNull { it.root }.filter { it.packageName?.toString() != packageName }
-                val list = if (roots.isNotEmpty()) roots else listOfNotNull(rootInActiveWindow)
-                if (list.isEmpty()) {
-                    toast("Screen not available, please try again")
-                    return@postDelayed
-                }
-                val sb = StringBuilder()
-                sb.append("time=").append(Date().toString()).append('\n')
-                for (r in list) {
-                    sb.append("=== window pkg=").append(r.packageName).append('\n')
-                    walk(r, 0, sb)
-                }
-                saveFile(sb.toString(), "sis_dump_", ".txt")
-            } catch (e: Exception) {
-                toast("Dump error: " + e.message)
-            }
+            if (isRunnerBusy()) toast("Wait for the current job")
+            else FullDump.run(this) { msg -> h.post { toast(msg) } }
         }, delayMs)
     }
 
