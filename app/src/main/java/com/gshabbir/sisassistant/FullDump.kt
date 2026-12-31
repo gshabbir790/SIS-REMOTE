@@ -1,7 +1,6 @@
 package com.gshabbir.sisassistant
 
 import android.accessibilityservice.AccessibilityService
-import android.graphics.Rect
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction
 import java.util.Date
@@ -31,7 +30,6 @@ object FullDump {
         val c = n.className?.toString() ?: ""
         return n.isScrollable && listOf("Spinner", "Horizontal", "ViewPager").none { it in c }
     }
-    private fun height(n: AccessibilityNodeInfo) = Rect().also { n.getBoundsInScreen(it) }.height()
     private fun key(n: AccessibilityNodeInfo) = "${n.className}/${n.viewIdResourceName}"
 
     /** Adds page to total, skipping the part that overlaps the previous page. */
@@ -52,16 +50,16 @@ object FullDump {
         val all = screen(s)
         for (list in all.filter { isList(it) }) {
             val rows = (0 until list.childCount).mapNotNull { list.getChild(it) }
-            val full = rows.maxOfOrNull { height(it) } ?: continue
-            val page = ArrayList<String>()
+            val found = ArrayList<List<String>>()
             for (row in rows) {
                 val inside = nodes(row)
                 seen.addAll(inside)
-                // half-hidden edge rows are read fully on the next step
-                if (height(row) < full * 0.6) continue
-                val text = inside.map { label(it) }.filter { it.isNotEmpty() }.joinToString(" | ")
-                if (text.isNotEmpty()) page.add(text)
+                val cells = inside.map { label(it) }.filter { it.isNotEmpty() }
+                if (cells.isNotEmpty()) found.add(cells)
             }
+            // a cut-off edge row is kept if all its cells are readable; merge() removes the repeat
+            val columns = found.maxOfOrNull { it.size } ?: continue
+            val page = found.filter { it.size == columns }.map { it.joinToString(" | ") }
             merge(d.lists.getOrPut(key(list)) { ArrayList() }, page)
         }
         for (n in all) {
