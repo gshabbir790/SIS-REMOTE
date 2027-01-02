@@ -537,6 +537,45 @@ class Runner(private val svc: HelperService) {
         return result
     }
 
+    // ---------- Monthly Test Year / Month dropdowns ----------
+    private val yearRe = Regex("20\\d\\d")
+    private val monthNames = listOf("January", "February", "March", "April", "May", "June",
+        "July", "August", "September", "October", "November", "December")
+
+    private fun selectorText(match: (String) -> Boolean): AccessibilityNodeInfo? =
+        all().firstOrNull { it.viewIdResourceName == "android:id/text1" && match(it.t()) }
+
+    /** Opens the dropdown if it does not already show [want], then taps [want]. */
+    private fun pickPeriod(want: String, isThisSelector: (String) -> Boolean): Boolean {
+        val shown = waitFor(slowScreenMs) { selectorText(isThisSelector) } ?: return false
+        if (shown.t() == want) return true
+        if (!click(shown)) return false
+        var listOpen = false
+        val item = waitFor(5000) {
+            all().firstOrNull { n ->
+                var p = n.parent
+                while (p != null && p.className?.toString()?.endsWith("ListView") != true) p = p.parent
+                if (p != null) listOpen = true
+                p != null && n.t() == want
+            }
+        }
+        if (item == null || !click(item)) {
+            if (listOpen) svc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
+            Thread.sleep(500)
+            return false
+        }
+        // SIS reloads months and subjects after a change.
+        Thread.sleep(2000)
+        return waitFor(slowScreenMs) { selectorText { it == want } } != null
+    }
+
+    /** Selects the wanted Year first (the month list depends on it), then the Month. Null means OK. */
+    private fun selectPeriod(): String? {
+        if (!pickPeriod(wantYear()) { yearRe.matches(it) }) return "Year ${wantYear()} could not be selected"
+        if (!pickPeriod(wantMonth()) { it in monthNames }) return "Month ${wantMonth()} could not be selected"
+        return null
+    }
+
     /** Enters marks in the Monthly Test tab. */
     private fun fillMonthly(s: Student, expName: String, dry: Boolean): String {
         svc.note("${s.roll} $expName\nmonthly test")
@@ -546,11 +585,7 @@ class Runner(private val svc: HelperService) {
         // Slow internet: wait for the whole Monthly Test screen, but go on the instant it is ready.
         stage("waiting_screen")
         if (waitFor(slowScreenMs) { if (onMonthly()) true else null } == null) return "FAIL: Monthly Test did not open"
-        val ym = waitFor(slowScreenMs) {
-            val tx = all().filter { it.viewIdResourceName == "android:id/text1" }.map { it.t() }
-            if (tx.contains(wantYear()) && tx.contains(wantMonth())) tx else null
-        }
-        if (ym == null) return "FAIL: Year/Month ${wantYear()} ${wantMonth()} not found"
+        selectPeriod()?.let { return "FAIL: Year/Month: $it" }
         // The subject rows load after the year/month lists: wait until they are present and no longer changing.
         val count = waitFor(slowScreenMs) {
             val a = readRows().size
@@ -1219,12 +1254,8 @@ class Runner(private val svc: HelperService) {
             closeVerification(); return fail("MONTHLY TEST NOT AVAILABLE", "Monthly Test screen unavailable")
         }
         r.put("opened",true)
-        // Existing SIS screen exposes year/month labels. Never change assessment selectors.
-        val ym = waitFor(slowScreenMs) {
-            val labels = all().filter { it.viewIdResourceName == "android:id/text1" }.map { it.t() }
-            if (labels.contains(wantYear()) && labels.contains(wantMonth())) true else null
-        }
-        if (ym == null) { closeVerification(); return fail("READ ERROR", "Current month/year not confirmed") }
+        // Changing the Year/Month dropdowns only changes what is shown; nothing is saved here.
+        if (selectPeriod() != null) { closeVerification(); return fail("READ ERROR", "Month/year not confirmed") }
         live = live?.copy(stage="reading_subjects")
         val ready = waitFor(slowScreenMs) { if (byId("monthly_subject_name").isNotEmpty()) true else { if (clearNetworkError()) Thread.sleep(2000); null } }
         if (ready == null) { closeVerification(); return fail("NO RESULT FOUND", "No subject rows exposed") }
