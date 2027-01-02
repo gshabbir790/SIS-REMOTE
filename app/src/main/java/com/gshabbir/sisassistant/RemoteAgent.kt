@@ -792,6 +792,11 @@ object RemoteAgent {
         val limit = num(cmd["limit"]) ?: 0
         val onlyFailed = cmd["onlyFailed"] as? Boolean ?: false
         val overwrite = cmd["overwrite"] as? Boolean ?: false
+        // Monthly Test period chosen on the dashboard; saved so the tablet's Settings show it too.
+        if (tab == 1) {
+            (cmd["testYear"] as? String)?.takeIf { it.isNotBlank() }?.let { Store.setTestYearOverride(app, it) }
+            (cmd["testMonth"] as? String)?.takeIf { it.isNotBlank() }?.let { Store.setTestMonthOverride(app, it) }
+        }
         lastOutcome = ""
         val label = if (tab == 2) "SBA \u00B7 " + (when (term) { 1 -> "1st Term"; 2 -> "2nd Term"; else -> "Final Term" }) else "Monthly Test"
         val job = Job(id, dry, label)
