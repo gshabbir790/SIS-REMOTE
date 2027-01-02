@@ -147,6 +147,8 @@ dialog::backdrop{background:rgba(5,10,20,.6)}dialog input{width:100%;margin:4px 
  <select id="jobTab"><option value="monthly">Monthly Test</option><option value="sba">SBA</option></select>
  <select id="jobTerm"><option value="">Select SBA term…</option><option value="1">SBA Term 1</option><option value="2">SBA Term 2</option><option value="3">SBA Final Term</option></select>
  <select id="jobMode"><option value="first5">First 5 students</option><option value="all">All students</option><option value="retry">Retry failed students</option></select>
+ <select id="jobYear"><option value="">Year: tablet setting</option><option>2026</option><option>2027</option></select>
+ <select id="jobMonth"><option value="">Month: tablet setting</option><option>January</option><option>February</option><option>March</option><option>April</option><option>May</option><option>June</option><option>July</option><option>August</option><option>September</option><option>October</option><option>November</option><option>December</option></select>
  <label class="row" style="flex:0 0 auto;gap:6px"><input id="jobOverwrite" type="checkbox"> Overwrite ON</label>
 </div>
 <div class="summary" id="jobSummary" style="margin-top:10px"></div>
@@ -430,7 +432,7 @@ function renderControl(){
 function jobParams(kind){
  const c=cfg();if(c.tab===2&&!(c.term>=1&&c.term<=3))throw new Error('Select an SBA term first.');
  const dry=kind==='DRY_RUN';
- return{tab:c.tab,term:c.term,scope:c.tab===2?'sba'+c.term:'',limit:dry?0:(c.mode==='first5'?5:0),onlyFailed:dry?false:c.mode==='retry',dryRun:dry,overwrite:c.overwrite}}
+ return{tab:c.tab,term:c.term,scope:c.tab===2?'sba'+c.term:'',limit:dry?0:(c.mode==='first5'?5:0),onlyFailed:dry?false:c.mode==='retry',dryRun:dry,overwrite:c.overwrite,...(c.tab===1&&$('jobYear').value?{testYear:$('jobYear').value}:{}),...(c.tab===1&&$('jobMonth').value?{testMonth:$('jobMonth').value}:{})}}
 async function send(d,type,extra,auditDetails){
  const ref=doc(collection(db,'sis_commands')),id=ref.id,ttl=(type==='START'||type==='DRY_RUN')?180:600;
  const data={commandId:id,deviceId:d.id,schoolId:d.schoolId,targetUid:d.ownerUid,type,status:'queued',createdAt:serverTimestamp(),updatedAt:serverTimestamp(),expiresAt:Timestamp.fromMillis(Date.now()+ttl*1000),requestedBy:me.uid,...extra};
@@ -486,7 +488,7 @@ $('bPause').onclick=guard(async()=>{const d=needDevice(),r=activeRun(d.id);if(!r
 $('bResume').onclick=guard(async()=>{const d=needDevice(),r=activeRun(d.id);if(!r||r.status!=='paused')throw new Error('The job is not paused.');
  if(!await ask({title:'RESUME',okText:'Send RESUME',html:'<p>The tablet will re-check that the SIS Search Students screen is open, then continue with the next student.</p>'}))return;
  await send(d,'RESUME',{runId:r.id},{runId:r.id})});
-function sumHtml(d,p){return`<div class="summary">Device: <code>${esc(d.id)}</code><br>School: ${esc(schoolName(d.schoolId))} (${esc(d.schoolId)})<br>Scope: ${esc(scopeLabel(p))}<br>Students: ${p.dryRun?'all':p.onlyFailed?'failed only':p.limit?'first '+p.limit:'all'}<br>Overwrite: ${p.overwrite?'ON':'OFF'}</div>`}
+function sumHtml(d,p){return`<div class="summary">Device: <code>${esc(d.id)}</code><br>School: ${esc(schoolName(d.schoolId))} (${esc(d.schoolId)})<br>Scope: ${esc(scopeLabel(p))}<br>${p.tab===1?'Test period: '+esc((p.testMonth||'tablet month')+' '+(p.testYear||'(tablet year)'))+'<br>':''}Students: ${p.dryRun?'all':p.onlyFailed?'failed only':p.limit?'first '+p.limit:'all'}<br>Overwrite: ${p.overwrite?'ON':'OFF'}</div>`}
 
 /* ---- student CSV transfer ---- */
 const CSV_MAX=250000;
