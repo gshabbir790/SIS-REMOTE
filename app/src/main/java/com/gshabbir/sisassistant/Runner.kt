@@ -334,8 +334,8 @@ class Runner(private val svc: HelperService) {
         }
     }
 
-    private fun wantYear(): String = Calendar.getInstance().get(Calendar.YEAR).toString()
-    private fun wantMonth(): String = SimpleDateFormat("MMMM", Locale.ENGLISH).format(Date())
+    private fun wantYear(): String = Store.testYearOverride(ctx) ?: Calendar.getInstance().get(Calendar.YEAR).toString()
+    private fun wantMonth(): String = Store.testMonthOverride(ctx) ?: SimpleDateFormat("MMMM", Locale.ENGLISH).format(Date())
 
     // ---------- navigation ----------
     /** Dismisses SIS's "close the form without updating?" dialog. Returns true if something was dismissed. */

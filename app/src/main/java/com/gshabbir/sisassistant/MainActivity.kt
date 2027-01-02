@@ -31,7 +31,10 @@ import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import java.text.DateFormat
+import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
+import java.util.Locale
 
 /**
  * SIS Assistant main screen.
@@ -964,6 +967,18 @@ class MainActivity : Activity() {
         setup.add(tile("person", "Accessibility", if (HelperService.instance != null) "Enabled" else "Tap to enable", th.pri) { openAccessibility() })
         val dev = ArrayList<LinearLayout>()
         if (setup.size == 1) dev.add(setup[0]) else { title(col, "SETUP"); tiles(col, setup) }
+
+        title(col, "MONTHLY TEST FEEDING")
+        val autoYear = Calendar.getInstance().get(Calendar.YEAR).toString()
+        val autoMonth = SimpleDateFormat("MMMM", Locale.ENGLISH).format(Date())
+        val mtCard = addCard(col)
+        kv(mtCard, "Year used", Ui.text(this, Store.testYearOverride(this) ?: "$autoYear (auto)", 13f, th.ink, true))
+        kv(mtCard, "Month used", Ui.text(this, Store.testMonthOverride(this) ?: "$autoMonth (auto)", 13f, th.ink, true))
+        val note = Ui.text(this, "Left on \u201Cauto\u201D this follows the tablet's own date. Right after the calendar year changes, SIS may still file the test under the old year \u2014 set it manually here until SIS opens the new year/month.", 12f, th.muted)
+        note.setPadding(0, d(6), 0, d(2))
+        mtCard.addView(note)
+        col.addView(tile("gear", "Set Monthly Test Year/Month", "Override what SIS Assistant selects", th.pri) { monthlyTestOverrideFlow() },
+            Ui.lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0, 10, this))
         dev.add(tile("shield", "Access status", "Check with the server", th.pri) {
             toast("Checking\u2026")
             RemoteAgent.checkNow { m -> runOnUiThread { toast(m); render(true) } }
@@ -1023,6 +1038,46 @@ class MainActivity : Activity() {
     // =========================================================================================
     // actions
     // =========================================================================================
+
+    private fun monthlyTestOverrideFlow() {
+        val yearBox = EditText(this)
+        yearBox.hint = "e.g. 2026"
+        yearBox.inputType = InputType.TYPE_CLASS_NUMBER
+        yearBox.setText(Store.testYearOverride(this) ?: "")
+        val monthBox = EditText(this)
+        monthBox.hint = "e.g. December"
+        monthBox.inputType = InputType.TYPE_CLASS_TEXT
+        monthBox.setText(Store.testMonthOverride(this) ?: "")
+        for (e in listOf(yearBox, monthBox)) {
+            e.textSize = 15f
+            e.setTextColor(th.ink)
+            e.setHintTextColor(th.muted)
+            e.setPadding(d(14), d(10), d(14), d(10))
+            e.background = Ui.round(this, th.surface, 14, th.line)
+        }
+        val wrap = LinearLayout(this)
+        wrap.orientation = LinearLayout.VERTICAL
+        wrap.setPadding(d(20), d(8), d(20), d(0))
+        wrap.addView(Ui.text(this, "Year (leave blank for auto)", 12f, th.muted))
+        wrap.addView(yearBox, Ui.lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 4, 12, this))
+        wrap.addView(Ui.text(this, "Month (leave blank for auto)", 12f, th.muted))
+        wrap.addView(monthBox, Ui.lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 4, 0, this))
+        AlertDialog.Builder(this)
+            .setTitle("Monthly Test Year / Month")
+            .setView(wrap)
+            .setPositiveButton("Save") { _, _ ->
+                Store.setTestYearOverride(this, yearBox.text.toString())
+                Store.setTestMonthOverride(this, monthBox.text.toString())
+                render(true)
+            }
+            .setNeutralButton("Reset to auto") { _, _ ->
+                Store.setTestYearOverride(this, null)
+                Store.setTestMonthOverride(this, null)
+                render(true)
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
 
     private fun openAccessibility() {
         sp().edit().putBoolean("await_acc", true).apply()

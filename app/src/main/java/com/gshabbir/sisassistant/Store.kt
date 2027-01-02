@@ -211,6 +211,14 @@ object Store {
         return out
     }
 
+    // Monthly Test "Year"/"Month" to select in SIS. Left blank, this follows the device's
+    // current date — which breaks right after a calendar year flips (e.g. Jan 2027) because
+    // SIS still files the test under the academic session's year (2026), not the new one.
+    fun testYearOverride(c: Context): String? = meta(c).getString("test_year_override", null)?.trim()?.takeIf { it.isNotEmpty() }
+    fun setTestYearOverride(c: Context, y: String?) { meta(c).edit().putString("test_year_override", y?.trim() ?: "").apply() }
+    fun testMonthOverride(c: Context): String? = meta(c).getString("test_month_override", null)?.trim()?.takeIf { it.isNotEmpty() }
+    fun setTestMonthOverride(c: Context, m: String?) { meta(c).edit().putString("test_month_override", m?.trim() ?: "").apply() }
+
     private fun logFile(c: Context) = File(c.filesDir, "run_log.txt")
     fun log(c: Context, msg: String) {
         val t = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
