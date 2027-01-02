@@ -274,7 +274,9 @@ service cloud.firestore {
           && c.keys().hasOnly(['commandId', 'deviceId', 'schoolId', 'targetUid', 'type', 'status', 'createdAt',
                                'updatedAt', 'expiresAt', 'requestedBy', 'runId',
                                'tab', 'term', 'scope', 'limit', 'onlyFailed', 'dryRun', 'overwrite',
-                               'liveConfirmed', 'overwriteConfirmed'])
+                               'liveConfirmed', 'overwriteConfirmed', 'testYear', 'testMonth'])
+          && (!('testYear' in c) || (c.testYear is string && c.testYear.matches('20[0-9][0-9]')))
+          && (!('testMonth' in c) || (c.testMonth is string && c.testMonth.matches('January|February|March|April|May|June|July|August|September|October|November|December')))
           && c.commandId == commandId
           && c.status == 'queued'
           && c.requestedBy == request.auth.uid
