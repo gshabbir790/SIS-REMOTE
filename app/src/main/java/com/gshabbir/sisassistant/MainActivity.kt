@@ -279,13 +279,14 @@ class MainActivity : Activity() {
     // =========================================================================================
 
     private fun buildApp() {
-        if (tab == "verify" && !Access.can(this, Access.P_LOCAL_PANEL)) tab = "home"
         val keep = if (builtTab == tab) (scroll?.scrollY ?: 0) else 0
         builtTab = tab
         val root = LinearLayout(this)
         root.orientation = LinearLayout.VERTICAL
         root.setBackgroundColor(th.bg)
         root.addView(header())
+        root.addView(goldLine(), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, d(2)))
+        root.addView(duroodBanner())
         val body = ScrollView(this)
         val col = LinearLayout(this)
         col.orientation = LinearLayout.VERTICAL
@@ -297,11 +298,12 @@ class MainActivity : Activity() {
             "verify" -> verifyContent(col)
             "actions" -> actionsContent(col)
             "settings" -> settingsContent(col)
+            "results" -> { title(col, "RESULTS CARDS"); lockedFeatureContent(col, "Results Cards") }
             else -> homeContent(col)
         }
         body.addView(col)
         scroll = body
-        val page: View = if (tab == "results") resultCards() else body
+        val page: View = if (tab == "results" && Access.can(this, Access.P_LOCAL_PANEL)) resultCards() else body
         root.addView(page, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         root.addView(bottomNav())
         setContentView(root)
@@ -353,6 +355,62 @@ class MainActivity : Activity() {
         return h
     }
 
+    // ---------------------------------------------------------------- Durood banner
+    private var duroodAnim: ObjectAnimator? = null
+    private val duroodText = "\u0635\u0644\u0651\u0649 \u0627\u0644\u0644\u0651\u0647 \u0639\u0644\u064A\u0647 \u0648\u0622\u0644\u0647 \u0648\u0633\u0644\u0651\u0645" +
+        "    \u2014    " +
+        "\u0635\u0644\u0651\u0649 \u0627\u0644\u0644\u0651\u0647 \u0639\u0644\u064A\u0647 \u0648\u0622\u0644\u0647 \u0648\u0633\u0644\u0651\u0645"
+
+    /** A hairline gold divider, right under the header. */
+    private fun goldLine(): View {
+        val v = View(this)
+        v.setBackgroundColor(0xFFD4AF37.toInt())
+        return v
+    }
+
+    /** Always-on Durood Sharif banner. Keeps blinking softly, on every tab, whatever the device's permissions are. */
+    private fun duroodBanner(): View {
+        val wrap = LinearLayout(this)
+        wrap.orientation = LinearLayout.VERTICAL
+        wrap.gravity = Gravity.CENTER
+        wrap.setPadding(d(10), d(7), d(10), d(7))
+        val bg = GradientDrawable()
+        bg.setColor(if (th.dark) 0xFF0F2A1C.toInt() else 0xFFE7F6EA.toInt())
+        bg.setStroke(d(1), 0xFFD4AF37.toInt())
+        wrap.background = bg
+        val t = Ui.text(this, duroodText, 15f, if (th.dark) 0xFF8FE3A8.toInt() else 0xFF145A24.toInt(), true)
+        t.gravity = Gravity.CENTER
+        t.maxLines = 1
+        wrap.addView(t)
+        duroodAnim?.cancel()
+        duroodAnim = ObjectAnimator.ofFloat(t, "alpha", 1f, 0.25f).apply {
+            duration = 1100
+            repeatMode = ObjectAnimator.REVERSE
+            repeatCount = ObjectAnimator.INFINITE
+            start()
+        }
+        return wrap
+    }
+
+    /** Shown instead of a tab's real content when the administrator has not granted it for this tablet. */
+    private fun lockedFeatureContent(col: LinearLayout, name: String) {
+        val c = addCard(col)
+        c.gravity = Gravity.CENTER_HORIZONTAL
+        c.addView(Ui.iconBadge(this, "lock", th.warn, th.warnBg, 56))
+        val t = Ui.text(this, name, 16f, th.ink, true)
+        t.gravity = Gravity.CENTER
+        t.setPadding(0, d(14), 0, d(6))
+        c.addView(t)
+        val m = Ui.text(this, "Active only after Purchased", 16f, 0xFFB8860B.toInt(), true)
+        m.gravity = Gravity.CENTER
+        m.letterSpacing = 0.03f
+        c.addView(m)
+        val sub = Ui.text(this, "Ask the administrator to enable this feature for this tablet.", 12f, th.muted)
+        sub.gravity = Gravity.CENTER
+        sub.setPadding(0, d(6), 0, 0)
+        c.addView(sub)
+    }
+
     private fun bottomNav(): View {
         val bar = LinearLayout(this)
         bar.orientation = LinearLayout.HORIZONTAL
@@ -363,7 +421,6 @@ class MainActivity : Activity() {
             Triple("actions", "Action", "play"), Triple("verify", "Verification", "check"), Triple("reports", "Reports", "report"), Triple("results", "Results Cards", "report"), Triple("settings", "Settings", "gear")
         )
         for ((k, label, icon) in items) {
-            if (k == "verify" && !Access.can(this, Access.P_LOCAL_PANEL)) continue
             val sel = tab == k
             val item = LinearLayout(this)
             item.orientation = LinearLayout.VERTICAL
@@ -643,7 +700,7 @@ class MainActivity : Activity() {
     private fun actionsContent(col: LinearLayout) {
         title(col, "ACTION")
         if (!Access.can(this, Access.P_LOCAL_PANEL)) {
-            col.addView(Ui.text(this, "Local control is not enabled for this tablet.", 13f, th.muted))
+            lockedFeatureContent(col, "Action")
             return
         }
         studentListCard(col)
@@ -687,6 +744,10 @@ class MainActivity : Activity() {
     // ---------------------------------------------------------------- Verification
     private fun verifyContent(col: LinearLayout) {
         title(col, "VERIFICATION")
+        if (!Access.can(this, Access.P_LOCAL_PANEL)) {
+            lockedFeatureContent(col, "Verification")
+            return
+        }
         fold(col, "vmonthly", "Monthly Test Verification") { box ->
         val verify = addCard(box)
         verify.addView(Ui.text(this, "Monthly Test Verification", 16f, th.ink, true))

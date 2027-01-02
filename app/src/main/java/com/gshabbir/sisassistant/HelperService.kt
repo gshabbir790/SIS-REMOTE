@@ -71,6 +71,8 @@ class HelperService : AccessibilityService() {
     private var barFill: View? = null
     private var barRest: View? = null
     private var remoteStopChip: TextView? = null
+    private var headerDumpChip: TextView? = null
+    private var headerLogChip: TextView? = null
     private var remoteShown = false
     private var forcedHidden = false
     private val accessListener: () -> Unit = { h.post { updateStatus() } }
@@ -293,8 +295,12 @@ class HelperService : AccessibilityService() {
         val slp = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         slp.rightMargin = dp(8)
         header.addView(status, slp)
-        header.addView(chip("Dump", 0xFF5A6B8C.toInt()) { dump(0) })
-        header.addView(chip("Log", 0xFF5A6B8C.toInt()) { saveFile(Store.readLog(this), "sis_log_", ".txt") })
+        val hDump = chip("Dump", 0xFF5A6B8C.toInt()) { dump(0) }
+        val hLog = chip("Log", 0xFF5A6B8C.toInt()) { saveFile(Store.readLog(this), "sis_log_", ".txt") }
+        headerDumpChip = hDump
+        headerLogChip = hLog
+        header.addView(hDump)
+        header.addView(hLog)
         for (b in listOf(chip("\u2013", 0xFF4A5568.toInt()) { minimize() }, chip("\u2715", 0xFF8A3030.toInt()) { closeAll() })) {
             b.textSize = 18f
             b.setPadding(0, 0, 0, 0)
@@ -765,6 +771,10 @@ class HelperService : AccessibilityService() {
             return
         }
         val remote = remoteMode()
+        // Dump/Log write a file to shared storage (Downloads/SISHelper). A remotely managed
+        // tablet must not leave such files on local storage, so these controls are local-only.
+        headerDumpChip?.visibility = if (remote) View.GONE else View.VISIBLE
+        headerLogChip?.visibility = if (remote) View.GONE else View.VISIBLE
         val job = runner?.live
         val t = if (job == null) "SIS Assistant" + (if (remote) " \u00B7 Remote" else "")
             else "${job.label} \u00B7 ${job.ok} OK" + (if (job.failed > 0) "  \u2022 ${job.failed} FAIL" else "")
@@ -782,12 +792,14 @@ class HelperService : AccessibilityService() {
     private fun toast(msg: String) { Toast.makeText(this, msg, Toast.LENGTH_LONG).show() }
 
     private fun saveFile(text: String, prefix: String, ext: String) {
+        if (remoteMode()) { toast("Saving files to this tablet is local-only and disabled while remotely managed"); return }
         val name = prefix + Exporter.stamp() + ext
         if (Exporter.saveText(this, text, name)) toast("Saved: Downloads/SISHelper/$name") else toast("Could not save the file")
     }
 
     // ---------------- dump ----------------
     private fun dump(delayMs: Long) {
+        if (remoteMode()) { toast("Full dump is local-only and disabled while remotely managed"); return }
         h.postDelayed({
             if (isRunnerBusy()) toast("Wait for the current job")
             else FullDump.run(this) { msg -> h.post { toast(msg) } }
